@@ -554,7 +554,7 @@ class WeatherBot:
         await self._respond_dm(pubkey, sender, command, location, req=req, arrived_at=arrived)
 
     # Commands that name a place are answered by the nearest bot only.
-    _PLACE_COMMANDS = {"wx", "forecast", "warn", "outlook", "metar", "taf", "nowcast"}
+    _PLACE_COMMANDS = {"wx", "forecast", "warn", "outlook", "metar", "taf", "nowcast", "spell"}
 
     def _we_answer(self, command: str, location: str) -> bool:
         """Overlap rule: for a request that names a place, answer only if we
@@ -1551,6 +1551,10 @@ class WeatherBot:
     def _process_command(self, command: str, location: str) -> str | None:
         if command == "help":
             return help_text()
+
+        if command == "spell":
+            # "forecast" spelt wrong (nlp.misspelt_forecast): the spelling, not the forecast.
+            return f'Did you mean "forecast {location}"?' if location else 'Did you mean "forecast"?'
 
         if command == "status":
             return self._status_reply()

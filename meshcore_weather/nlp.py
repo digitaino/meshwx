@@ -48,6 +48,45 @@ _PLACE_WORDS = {"wx", "weather", "forecast", "warn", "warning", "warnings", "wan
 _CMD_ALIASES = {"weather": "wx", "warnings": "warn", "warning": "warn", "wanr": "warn", "storms": "storm", "swx": "space", "solar": "space"}
 
 
+# Misspelt "forecast" ("Forcast 78767" on #meshwx, 12 Dec 2026). It used to
+# match no command word, was not place-shaped, and was dropped as talk, so
+# the sender heard nothing. The operator wants the spelling learned, not the
+# forecast sent: these get a "Did you mean" reply and no forecast. One edit
+# away (a letter missing, extra, wrong or two swapped) catches forcast,
+# forecat, forecst, froecast and "forecasts"; a few two-edit ones people
+# send are listed. "forest" is two edits away and stays a word (Forest Hill).
+_FORECAST_TYPOS = {"forcaste", "forcst", "frcst", "fcst", "forcest", "forcasts", "forcats", "forcasst"}
+_FIRST_WORD_RE = re.compile(r"^([A-Za-z]+)\b\s*(.*)")
+
+
+def _one_edit(a: str, b: str) -> bool:
+    """a and b differ by exactly one insert, delete, substitution or swap of
+    two neighbouring letters."""
+    if a == b or abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        diff = [i for i in range(len(a)) if a[i] != b[i]]
+        return len(diff) == 1 or (len(diff) == 2 and diff[1] == diff[0] + 1
+                                  and a[diff[0]] == b[diff[1]] and a[diff[1]] == b[diff[0]])
+    short, long_ = (a, b) if len(a) < len(b) else (b, a)
+    i = 0
+    while i < len(short) and short[i] == long_[i]:
+        i += 1
+    return short[i:] == long_[i + 1:]
+
+
+def misspelt_forecast(text: str) -> str | None:
+    """What follows the first word when that word is "forecast" spelt wrong,
+    else None. "Forcast 78767" -> "78767"; "forcast" -> ""."""
+    m = _FIRST_WORD_RE.match(text.strip())
+    if not m:
+        return None
+    word = m.group(1).lower()
+    if word in _FORECAST_TYPOS or _one_edit(word, "forecast"):
+        return m.group(2).strip()
+    return None
+
+
 async def parse_intent(text: str) -> dict:
     text = text.strip()
     if not text:
@@ -61,6 +100,10 @@ async def parse_intent(text: str) -> dict:
 
     if STATUS_RE.match(text):
         return {"command": "status", "location": ""}
+
+    rest = misspelt_forecast(text)
+    if rest is not None:
+        return {"command": "spell", "location": rest}
 
     m = COMMAND_RE.match(text)
     if m:
@@ -156,9 +199,13 @@ def is_conversation(text: str, *, resolve: Callable[[str], dict | None], states:
     if SAT_RE.match(t) or COV_RE.match(t) or STATUS_RE.match(t):
         return False
     m = COMMAND_RE.match(t)
-    if not m:
+    misspelt = None if m else misspelt_forecast(t)
+    if m:
+        word, rest = m.group(1).lower(), m.group(2).strip()
+    elif misspelt is not None:
+        word, rest = "forecast", misspelt              # judged as "forecast" would be
+    else:
         return not (place_shaped(t, states) and _names_the_place(t, resolve(_clean(t))))
-    word, rest = m.group(1).lower(), m.group(2).strip()
     if word not in _PROSE_WORDS or not rest:
         return False
     if len(rest.split()) == 1:

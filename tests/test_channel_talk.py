@@ -117,3 +117,29 @@ def test_on_the_air_talk_gets_nothing_and_requests_get_their_answer(bot):
     assert _say(bot, "Weather Austin tx", "A")[0].startswith("Austin, TX")
     assert _say(bot, "@[WX-AUS] wx 78701", "B")[0].startswith("Austin, TX 78701")
     assert _say(bot, "weather", "C") == [HELP_TEXT]
+
+
+# "Forcast 78767" (#meshwx, 12 Dec 2026) was dropped as talk and its sender
+# heard nothing. A misspelt forecast gets the spelling back, never the forecast.
+@pytest.mark.parametrize("text", [
+    "Forcast 78767", "forcast austin tx", "forecat lockhart", "forecst 78644", "froecast 78701",
+    "forecasts 78644", "forcaste round rock tx", "FORCAST", "fcst 78744",
+])
+def test_misspelt_forecast_is_a_request_for_the_spelling(text):
+    assert not _talk(text)
+    assert asyncio.run(parse_intent(text))["command"] == "spell"
+
+
+@pytest.mark.parametrize("text", [
+    "forcast looks bad tonight", "Forest Hill tx", "forest", "forecast 78644", "Forecast austin",
+])
+def test_words_near_forecast_that_are_not_misspellings(text):
+    intent = asyncio.run(parse_intent(text))
+    assert intent["command"] != "spell" or _talk(text), text
+
+
+def test_spelling_reply_carries_no_forecast(bot):
+    assert _say(bot, "Forcast 78767", "D") == ['Did you mean "forecast 78767"?']
+    assert _say(bot, "forcast", "E") == ['Did you mean "forecast"?']
+    assert _say(bot, "forcast looks bad tonight", "F") == []
+    assert _say(bot, "Forest Hill tx", "G") != ['Did you mean "forecast Hill tx"?']
