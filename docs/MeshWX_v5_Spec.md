@@ -481,7 +481,7 @@ an identity it holds that the digest no longer lists has ended (section 17.3).
 25), so a digest of 25 may have been cut. A full digest is 10 + 6 × 25 + 1 = 161 bytes, the one
 message past the 157-byte send limit (section 2.1); a bot that keeps every message within 157 lists
 24, in 155 bytes. So a client reads a `count` of **24 or more** as possibly cut: it ends fewer
-warnings (section 17.3) and clears no gap (17.2).
+warnings (section 17.3) and ends no missing number (17.2).
 
 **It speaks for the bot's coverage.** The list is what is active in the area the bot's Coverage
 statement describes (section 10). A bot also answers requests that name places outside that area
@@ -1614,28 +1614,51 @@ and check it against that sum in a test. A bot whose file does not match answers
 
 ### 17.2 Copies, gaps and restarts
 
-Per bot, keep the last `seq` and a short window of the messages accepted (the reference clients keep
-16, and empty it after 6 hours of silence).
+Per bot, keep the last `seq`, the **position** of that message in the bot's run, and a short window of
+the messages accepted (the reference clients keep 33, and empty it after 6 hours of silence). The
+position is a whole number that only grows: each new message moves it on by the `forward` below, or by
+256 when that is 0 (a restart on the same number), and its low 8 bits are the `seq`. An out-of-order packet can be 32 behind, so with 33 kept its copy is normally
+still recognised.
 
 - **A copy** is the same `seq` with the same content as a message in the window: a bot's resend
   (section 2.4). Drop it.
 - **The newest `seq` again with different content** means the bot started counting again: a
   restart.
 - By `forward = (seq − last) mod 256`: 1 is the next message; 2 to 128 is **a gap**; a message up to
-  32 behind is **out of order** (apply it, and count a gap, since what came between may still be
-  missing); anything else is a restart. A restart marks a gap and empties the window. After 6 hours of
-  silence from a bot, anything but the next number is a gap.
-- **A gap means a missed message.** Show it ("messages missed") and let the person ask for the
-  bot's Digest (`>d`), or for the one warning the Digest names that never arrived. Do not ask
-  automatically. Two kinds of Digest clear it. One built more than 2 minutes after the gap was
-  noticed does, whoever asked for it. One that answers your own `>d` or bare `>w` clears every gap
-  you noticed before you sent that request, however recent, because the bot builds the answer after
-  it receives the request. That holds only for a Digest received live from the bot you asked, while
-  you are waiting for that answer; a gap noticed after the first send stays, and so does one the
-  answer's own `seq` reveals. Two more cases leave the gap to the 2-minute rule: a `now` more than 3
-  minutes before your first send, and an answer that does not list a warning you heard from that bot
-  at or after `now − 2 minutes`, still in force and in its area. A Digest with `count` 24 or more
-  may have been cut (section 5) and clears no gap. What the alert count adds to these rules is in 17.8.
+  32 behind is **out of order** (apply it); anything else is a restart, which empties the window. After
+  6 hours of silence from a bot, anything but the next number is a gap that cannot be counted.
+- **A gap is a set of missing numbers.** Keep each skipped position with the time it was noticed, and
+  end each one by itself. A packet that arrived and could not be decoded is missing too. Four things end
+  a missing number: its own packet arriving late, a later piece of the same answer (17.4), the alert
+  count (17.8) and a Digest (below).
+- **A late packet ends the number it fills** when it was heard live, no more than **2 minutes** after the
+  last message heard live from that bot. After 224 more packets a new number looks like an old missing
+  one. Packets leave a bot at least 2 seconds apart (section 15), so in 2 minutes it uses at most 60
+  numbers, and a restart skips at most the batch it cut short. A resend follows its original by 8 to
+  12 seconds, so honest late packets are well inside the limit.
+- **What cannot be counted is one "unknown before this".** An out-of-order packet that fills no missing
+  number or fails the test above, a restart, and the first message after 6 hours of silence unless
+  it is the next number each leave one such entry in place of every number missing before it. A missing
+  number more than 128 behind the newest joins it. Never drop it: only a Digest ends it. State saved by
+  a client that kept one flag for all of this is read back as the same entry.
+- **A missing number means a missed message.** While any is unexplained, say so (18.8) and let the
+  person ask for the bot's Digest (`>d`), or for the one warning the Digest names that never arrived.
+  Do not ask automatically.
+- **Which Digests end them.** A Digest speaks for the positions before its own and for no later one.
+  - One built more than 2 minutes after a number was noticed missing ends that number, whoever asked for
+    the Digest. Each number is judged by its own time.
+  - One that answers your own `>d` or bare `>w` ends all of them, however recent, because the bot builds
+    the answer after it receives the request. That holds only for a Digest received live from the bot you
+    asked, while you are waiting for that answer. It does not hold when something went missing after the
+    first send, when the answer's own `seq` reveals a gap, when its `now` is more than 3 minutes before
+    your first send, or when it leaves out a warning you heard from that bot at or after
+    `now − 2 minutes`, still in force and in its area. Then the 2 minutes apply. A late packet that fills
+    its number is not something that went missing.
+  - One that carries the alert count ends all of them by the rule of 17.8.
+  - An "unknown before this" and a loss the count showed (17.8) end by these rules too, each by its own
+    time. An unknown read from old saved state without a time counts as noticed long ago.
+  - One with `count` 24 or more may have been cut (section 5), and one with no known position has no
+    "before". Neither ends anything.
 - An out-of-order Warning is not stored when its identity was cancelled in the last hour, or when
   the copy held came from a later `seq` in the last 10 minutes.
 
@@ -1657,8 +1680,9 @@ Per bot, keep the last `seq` and a short window of the messages accepted (the re
 
 **Applying a Digest.**
 
-1. Ignore a digest whose `now` is older than the digest held from that bot, and one more than 15
-   minutes ahead of the phone's clock (17.5).
+1. Ignore a digest whose `now` is older than the digest held from that bot, one whose position (17.2) is
+   before the held one's, and one more than 15 minutes ahead of the phone's clock (17.5). Two digests of
+   the same minute can arrive in the wrong order, and the earlier must not replace the later.
 2. An identity the digest lists that the client does not hold is one `>w SV.W.EWX.42` away. It
    counts as missed until it arrives, its Cancel arrives, a newer Digest replaces the list, or the
    bot is heard live at or after the expiry the Digest gave it.
@@ -1703,6 +1727,23 @@ Per bot, keep the last `seq` and a short window of the messages accepted (the re
 - Each packet is a complete message: show what has arrived, mark what is missing, and offer `>part`
   for it (section 19.5), **addressed to the bot that sent the assembly**: a `group` number belongs to
   the bot that sent it.
+- **A missing number inside an answer.** A piece that arrives can show that a number missing before it
+  (17.2) was another piece of the same answer, and no Warning or Cancel. Take a piece of a Text, a Packed
+  text (one with an unknown `table` too) or an Area sweep whose `seq = (group + index) mod 256`. The
+  answer starts at that piece's position less its index. Look at the positions from the start up to the
+  piece, leaving out only those where a piece with this start passed the same test and those already
+  explained this way. A packet received there that fails the test, a piece of this very answer included,
+  is not left out. When **exactly one** position is left and it is missing, it is explained. With two or
+  more, explain none. Never explain a number after the piece: a last piece the radio refused leaves its
+  number to the next packet.
+  - It holds because a bot sends one batch at a time (section 2.4) and `group` is the `seq` of the first
+    piece sent, so when every piece went out under its own number, everything from the start to the piece
+    belongs to the answer.
+  - The limit of one is for refused pieces. A packet the radio refuses uses no number, so later pieces go
+    out under earlier numbers than the equality expects, and a `>part` resend, which keeps `group` under
+    a new `seq`, can then meet it by chance. The original of the resent piece also has a number between
+    the start and the resend, and received or not it does not pass the test, so a Warning lost there is
+    always the second one left.
 - **Keeping sweeps.** A national sweep replaces older sweeps from its bot; a scoped sweep replaces
   older scoped sweeps whose states it covers. The reference clients keep at most 8 per bot. On a
   map, each state shows the newest sweep whose scope includes it (a national sweep includes every
@@ -1757,18 +1798,32 @@ State saved before a client applied these rules is cleaned the same way when it 
 
 ### 17.8 The alert count
 
-The reference clients read the alert count (section 5) and do not act on it. A client that does act on
-it must follow these rules. They tell it whether a gap (17.2) hid a Warning or a Cancel.
+The reference clients use the alert count (section 5) to tell whether the numbers they are missing (17.2)
+hid a Warning or a Cancel. A client that acts on the count must follow these rules.
 
-**Position.** Work with a packet's place in the bot's run, not with its bare `seq`. Each message moves
-the place on by the `forward` of 17.2, and an out-of-order one takes the place that many behind. More
-than 256 packets can pass between two counts, and then a `seq` "between" theirs says nothing.
+**Position.** Work with a packet's position in the bot's run (17.2), not with its bare `seq`. More than
+256 packets can pass between two counts, and then a `seq` "between" theirs says nothing. An out-of-order
+packet that fills a missing number takes that number's position. One that does not has no known position,
+and is neither a carrier nor an alert received below.
 
-**Which two to compare.** Below, a carrier is a Digest or an Observations batch that has a count. Two
-carriers A and B from the same bot can be compared when B's position is after A's, there is no restart
-(17.2) between them, and B was received less than **6 hours** after A's time and not before it. A's
+**Which two to compare.** A carrier is a Digest or an Observations batch that has a count and a known
+position. Compare each carrier with the one before it, by position: a late one takes its place between
+the two around it. Two consecutive carriers A and B from the same bot can be compared when B was received
+less than **6 hours** after A's time and not before it, and nothing broke the chain between them. A's
 time is the **earlier** of its own (`now` of a Digest, `ts` of Observations) and its arrival: a packet
-can wait hours in a radio's queue, and a bot's clock can run ahead.
+can wait hours in a radio's queue, and a bot's clock can run ahead. A Digest with `count` 24 or more is a
+carrier like any other: its count is whole even when its list is cut.
+
+**What breaks the chain.** With any of these between A and B, do not compare them:
+
+- a restart, 6 hours of silence followed by anything but the next number, or an out-of-order packet that
+  fills no missing number (17.2);
+- a Digest or an Observations batch without a count, or one refused for a time in the future (17.5);
+- a Warning or a Cancel drained from the radio's queue (17.1), because its position cannot be checked;
+- a **stale** carrier: one drained from the queue whose own time is not more than 2 minutes after the
+  last message heard live from that bot or, for a Digest, is before the time of the last carrier held.
+  A phone can connect to a second radio whose queue holds the same bot's packets from hours ago, and one
+  of those can pass for the next number.
 
 **The comparison.** `expected = (B.alerts_sent − A.alerts_sent) mod 256`. `held` is the number of
 distinct positions between A's and B's at which the client received and could decode a Warning or a
@@ -1778,19 +1833,25 @@ late packet fills a position between them, compare again.
 
 | Result | What it means |
 |---|---|
-| `held` = `expected` | None of the packets missed between A and B was a Warning or a Cancel. The gaps between them can be cleared without a Digest |
-| `held` < `expected` | At least one Warning or Cancel did not reach this client. That stands until a Digest settles it or late packets make the two equal |
-| `held` > `expected` | The numbering is not understood. Clear nothing, forget A and start again from B |
+| `held` = `expected` | None of the packets missed between A and B was a Warning or a Cancel. The numbers missing between them are explained without a Digest |
+| `held` < `expected` | At least one Warning or Cancel did not reach this client. That stands until a Digest settles it or late packets make the two equal. It can hold with no number missing: a packet the radio did not confirm is counted and uses no `seq` |
+| `held` > `expected` | The numbering is not understood. Explain nothing, and start again from B. Numbers an earlier, equal result had explained are missing again |
 
-**Forget A** also on a restart, on a Digest or an Observations batch without a count, and on a late
-packet that is neither a copy nor one of the missing positions. With no A to compare with, conclude
-nothing.
+Numbers outside A and B stay as they are, and an "unknown before this" (17.2) is never explained by a
+count. A loss the count has shown outlives the carriers that showed it: keep it when they are dropped.
 
 **A Digest with a count settles what came before it.** It was built when it was transmitted (section
-2.4), so with `count` under 24 it settles every position before its own, without the 2 minutes of 17.2
-and whoever asked for it. Positions after its own stay open. It settles nothing when it leaves out a
-warning the client heard from that bot at or after `now − 2 minutes`, still in force and in its area.
-The 2 minutes for **ending** a held warning (17.3) stay.
+2.4), so with `count` under 24 it settles every position before its own: missing numbers, the "unknown
+before this" and a loss the count showed. It needs neither the 2 minutes of 17.2 nor a request of your
+own, and settles a gap its own `seq` reveals. One that arrives late settles what is before its position.
+Positions after its own stay open. It settles nothing by its count when:
+
+- it leaves out a warning the client heard from that bot at or after `now − 2 minutes`, still in force
+  and in its area;
+- it arrives at a restart or has no known position: it may be a very late packet;
+- it is stale, as above.
+
+The other rules of 17.2 still apply to it then. The 2 minutes for **ending** a held warning (17.3) stay.
 
 **A client must not conclude:**
 
@@ -1802,6 +1863,9 @@ The 2 minutes for **ending** a held warning (17.3) stay.
 
 **Limits.**
 
+- Exactly 256 packets lost in a row leave the next number looking right, so there is no gap. Only the
+  count shows it, at the next carrier, and only when a Warning or a Cancel was among them. The same goes
+  for a packet the bot's radio sent without confirming it, whose number the next packet uses again.
 - A loss of exactly 256 Warnings and Cancels, or a multiple, between two carriers cannot be seen. It
   takes a client that is out of range through all of them in under 6 hours, which an outbreak with many
   `>w` answers could reach.
@@ -1972,20 +2036,49 @@ way.
 
 ### 18.8 Saying there is nothing
 
-"No alerts" is a claim about the weather, and a client can only make it on evidence. Neither
-reference client shows an all-clear: on a quiet day the page says nothing about alerts, and a line
-about the radio turns orange when the alert list is old or messages were missed. When a client
-cannot vouch for the list, it says why in one line: outside the bot's area, no list yet, the feed
-never heard from, the radio offline, messages missed, the list old, the phone's location old, the
-area unknown, the place's office perhaps not carried, or the office quiet.
+"No alerts" is a claim about the weather, and a client can only make it on evidence. Never make it in the
+present tense, and never with a check mark, on a list that fails the tests below. The iOS app's page says
+"No alerts here as of 8:02 PM", the list's own time, with a check mark while the list passes them. The web
+client says nothing about alerts then. In both, a line about the radio turns orange when the alert list is
+old or anything missed is unexplained.
+
+When a client cannot vouch for the list, it says why in one line. The reference clients say the first of
+these that holds: outside the bot's area, no list yet, the feed never heard from, the radio offline, a
+warning the Digest named that never arrived, an alert lost by the count, the list old, something else
+missed, the phone's location old, the area unknown, the place's office perhaps not carried, the office
+quiet.
+
+**While something is missed**, "No alerts here as of 8:02 PM" may stay, without the check mark and with a
+caution under it: "Since 8:02 PM, this phone missed something from WX-AUS. It could have been an alert."
+Say it only when:
+
+- the time is the build time of the Digest held from the bot the caution names;
+- every unexplained number is after that Digest's position, there is no "unknown before this" (17.2), and
+  no loss the count showed reaches back before it;
+- no warning the Digest named is missing, no upgrade marker is held, and the count shows no lost alert,
+  except in the 30 seconds below while the lost packet may still arrive;
+- no alert covers the place, and none is still checking or unplaced (18.2);
+- the list is current and nothing else in the order above would speak.
+
+Otherwise leave the line out. When the time cannot be backed, use none: "Some alerts may be missing".
+
+- **Take the check mark away at once.** The caution may wait **30 seconds** for a packet that is only
+  late, and only where the line shown meanwhile claims no more than it can. An "unknown before this" never
+  waits, and neither does a loss kept from carriers already dropped.
+- **Name what is known.** A listed warning that never arrived: "WX-AUS lists an alert this phone didn't
+  get: Tornado Warning. It may cover this place." A loss the count showed: "This phone missed an alert
+  message from WX-AUS." It may have been a repeat or a cancel, so do not call it a new alert. Neither goes
+  beside "No alerts here". Both show also when another alert covers the place.
+- A listed warning that another bot delivered is not said to be missing, and still blocks the all-clear.
 
 The reference clients treat the list as complete for a place only when all of these hold:
 
 - the place is inside a bot's area (section 10, or the estimate of 20.2); unknown is not enough;
 - the newest Digest from the bots covering the place (from every bot, when none covers it) was
   built in the last 3 hours 15 minutes and arrived since the radio connected;
-- the radio is connected and nothing is missed (a gap, a warning the Digest named that still counts
-  as missed, or an upgrade marker, 17.3);
+- the radio is connected and nothing is missed (a number missing and unexplained or an "unknown before
+  this", 17.2; an alert lost by the count, 17.8; a warning the Digest named that still counts as missed,
+  or an upgrade marker, 17.3);
 - that Digest's `feed_health` is neither 255 nor over 60 (section 5);
 - no bot that states its offices completely leaves out the place's office;
 - the place is not a last-known location from a fix more than an hour old;
@@ -2026,9 +2119,10 @@ shares, in exactly the weather that loads it most.
 - **Use what others asked for.** Every answer is on the channel. Do not send a request the bot
   answered live in the last **5 minutes**, whoever asked: an alert list, readings, a forecast for a
   bundled point, a sweep of the same states, a Coverage statement, or the newest radar picture of
-  the same tile; and a Text or Packed text reply only when it answered your own request. Always send `>part`, radar
-  loops and every `>f` other than `>f <index>`. Send `>d`, `>w`, `>w <area>` and `>w <identity>`
-  anyway while a gap is outstanding (17.2), and `>d`, `>w` and `>w <area>` while the Digest names a
+  the same tile; and a Text or Packed text reply only when it answered your own request. Always send
+  `>part`, radar loops and every `>f` other than `>f <index>`. Send `>d`, `>w`, `>w <area>` and
+  `>w <identity>` anyway while a missing number is unexplained, an "unknown before this" stands (17.2)
+  or the count shows a lost alert (17.8), and `>d`, `>w` and `>w <area>` while the Digest names a
   warning that still counts as missed or an upgrade's replacement has not arrived (17.3).
 - **Ask only for what is stale.** The reference clients refresh readings older than 70 minutes, a
   forecast older than 12 hours, and the alert list when the newest Digest is older than 3 hours 15
@@ -2207,10 +2301,13 @@ evidence the phone has, not by the name it gives.
   but never the picked bot, a bot a screen is asking, or one holding a warning in force near a
   watched place.
 - An answer fills the five-minute "already heard" rule (19.1) only for the bot that sent it.
-- **The missed-messages line** counts a gap, a warning the Digest named that still counts as missed,
-  or an upgrade marker (17.3), only from a bot that covers the place and was heard live in the last
-  3 hours, and names that bot; its ask goes to that bot. When no bot is known to cover the place,
-  every bot counts.
+- **What was missed** (18.8) is a number missing and unexplained or an "unknown before this" (17.2), an
+  alert lost by the count (17.8), a warning the Digest named that still counts as missed, or an upgrade
+  marker (17.3). Count it only from a bot that covers the place; when no bot is known to cover it, every
+  bot counts. The iOS app also wants the bot heard live in the last 3 hours, except the bot whose Digest
+  the page rests on while that Digest is current. The web client sets no such limit.
+- The line names the bot it is about, uses that bot's own Digest for its time, and its ask goes to that
+  bot. One bot's Digest or count never explains another's numbers.
 
 ### 20.5 Say what a request carries
 
@@ -2332,10 +2429,11 @@ channel of its operator's choosing. They are for people, not for clients, and ne
 1. Add `#meshwx` to the radio; confirm companion firmware 1.15 or newer (section 1.1).
 2. Decode `GRP_DATA` with `data_type` 0xFF10 on the `#meshwx` slot, up to 165 bytes; ignore
    unknown types and flag bits, read lists by their counts, ignore trailing bytes (2.5). Read the
-   alert count of a Digest and of Observations by length (section 5), and draw nothing from it beyond
-   17.8. Pass every test vector (Appendix A).
-3. Drop other phones' Requests; keep state per bot; drop copies by `seq` and content; mark gaps
-   and let the person ask for the Digest (17.1, 17.2).
+   alert count of a Digest and of Observations by length (section 5), compare two counts by position and
+   within 6 hours, and draw nothing from them beyond 17.8. Pass every test vector (Appendix A).
+3. Drop other phones' Requests; keep state per bot; drop copies by `seq` and content; keep which numbers
+   are missing, end each only by the rules of 17.2, 17.4 and 17.8, and let the person ask for the Digest.
+   No all-clear while any is unexplained (18.8).
 4. Store warnings by `(event, office, etn)`; apply Cancels; apply Digests with the cut, area and
    2-minute rules, one bot's digest for its own copies only (17.3).
 5. Render from the bundle's tables, never from strings on the wire; hide fields sent as unknown
