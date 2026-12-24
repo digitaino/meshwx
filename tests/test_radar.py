@@ -75,6 +75,26 @@ def test_the_tile_for_a_coordinate(lat, lon, zoom, expected):
 
 
 @pytest.mark.parametrize("zoom", range(4))
+@pytest.mark.parametrize("lat,lon", [
+    (30.267, -97.743),                   # Austin
+    (32.78, -96.80),                     # Dallas
+    (35.687, -105.938),                  # Santa Fe
+    (18.466, -66.106),                   # San Juan
+    (47.61, -122.33),                    # Seattle
+    (64.84, -147.72),                    # Fairbanks
+    (-0.4, 0.4),                         # across the equator and Greenwich
+])
+def test_the_middle_of_a_tile_in_whole_degrees_names_the_same_tile(lat, lon, zoom):
+    """The app asks for a square by its middle, so the request does not say
+    where in it the phone is."""
+    south, west = v5.radar_tile(lat, lon, zoom)
+    text = f"{south + (1 << zoom)},{west + (1 << zoom)} z{zoom} loop 0108 0058"
+    place, asked_zoom, held = b.parse_radar_request(text)
+    assert (asked_zoom, held) == (zoom, [68, 58])
+    assert v5.radar_tile(*b.parse_latlon(place), zoom) == (south, west)
+
+
+@pytest.mark.parametrize("zoom", range(4))
 def test_a_place_is_never_near_the_edge_of_its_tile(zoom):
     span = tile_span(zoom)
     for lat, lon in [(30.27, -97.74), (47.61, -122.33), (25.76, -80.19), (64.84, -147.72), (-33.9, 151.2)]:
@@ -583,6 +603,18 @@ async def test_a_radar_request_is_one_packet(monkeypatch):
     out = v5.decode(sent[0])
     assert out["name"] == "radar" and (out["south"], out["west"], out["zoom"]) == (32, -98, 0)
     assert out["taken_min"] == TAKEN_MIN and out["source"] == v5.SOURCE_GOES and out["product"] == 1
+
+
+async def test_a_request_in_whole_degrees_is_answered_with_that_tile(monkeypatch):
+    responder, sent = _responder(monkeypatch)
+    await responder.handle_request(">radar 33,-97", "aa")
+    out = v5.decode(sent[0])
+    assert (out["name"], out["south"], out["west"], out["zoom"]) == ("radar", 32, -98, 0)
+
+    responder, sent = _responder(monkeypatch, root=LOOP_ROOT, now=LOOP_NOW)
+    await responder.handle_request(">radar 37,-97 loop 0108 0022", "aa")
+    out = [v5.decode(x) for x in sent]
+    assert [(o["south"], o["west"], o["taken_min"] % 1440) for o in out] == [(36, -98, 58)]
 
 
 async def test_every_tile_sent_leaves_an_audit_line(monkeypatch, tmp_path):
