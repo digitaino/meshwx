@@ -1,8 +1,8 @@
 // The last frame of the bridge's feed this client was given, kept between visits.
 //
 // The bridge replays its last 200 datagrams to a client that connects without a cursor, which is
-// every page load, while the saved state recognises only the last 16 messages as copies. Without
-// this, the older ones would read as packets out of order and raise the missed-messages line.
+// every page load, while the saved state recognises only the last 33 messages as copies. Without
+// this, the older ones would read as packets out of order and raise the line about something missed.
 //
 // It says which replayed frames to drop and nothing else: the numbering in the saved state is not
 // touched, so a frame dropped in error leaves its number missing and the next packet raises the gap.

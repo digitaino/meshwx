@@ -14,6 +14,7 @@ import { describe, it } from 'node:test'
 import { MeshWXEncoder, MeshWXTables } from '../src/meshwx/index.js'
 import {
   WeatherBotState,
+  WeatherNumbering,
   WeatherRequest,
   WeatherRequestOutcome,
   WeatherStateReducer,
@@ -26,6 +27,7 @@ import {
   WeatherTrafficLog,
 } from '../src/weather/index.js'
 import {
+  WeatherAlertStatus,
   WeatherAreaSelection,
   WeatherCoverage,
   WeatherPage,
@@ -256,7 +258,7 @@ describe('Weather tool model', () => {
     const states = { [botID]: quiet, [otherID]: listed(otherID, [storm, tornado], F.now - 240_000) }
     const others = await page({ states, contacts: [wxAus, wxSat] })
     assert.equal(others.screen.snapshot.source.botID, botID)
-    assert.deepEqual(others.screen.snapshot.alertStatus, { kind: 'missedMessages', botID: otherID })
+    assert.deepEqual(others.screen.snapshot.alertStatus, { kind: 'listedAlert', botID: otherID, identity: tornado })
     assert.equal(others.screen.alertsBotID({ for: others.screen.snapshot.alertStatus }), otherID)
     assert.deepEqual(others.screen.missingWarnings, [], 'the listed rows stay the source\'s')
     await tap(others)
@@ -281,14 +283,99 @@ describe('Weather tool model', () => {
     await tap(heard)
     assert.deepEqual([...heard.sent[0][1].publicKey], [0x02, 0x01])
 
-    // The page's own bot first, when it has something outstanding too.
+    // The page's own bot first, when the same sentence is about it too.
     const own = await page({
-      states: { ...states, [botID]: { ...quiet, needsDigest: true } }, contacts: [wxAus, wxSat],
+      states: {
+        [botID]: WeatherBotState.raiseUnknown(quiet, { at: null }),
+        [otherID]: WeatherBotState.raiseUnknown(listed(otherID, [], F.now - 240_000), { at: null }),
+      },
+      contacts: [wxAus, wxSat],
     })
     assert.equal(own.screen.alertsBotID({ for: own.screen.snapshot.alertStatus }), null)
     await tap(own)
     assert.equal(own.sent[0][0], '>d')
     assert.equal(own.sent[0][1].name, 'WX-AUS')
+  })
+
+  it('each sentence asks for what it names', () => {
+    const { model } = F.makeModel()
+    model.now = F.now
+    const storm = { event: 3, office: 35, etn: 42 }
+    const tornado = { event: 1, office: 35, etn: 30 }
+    const own = { ...WeatherBotState.make({ botID }), missingFromDigest: [storm, tornado] }
+    const others = { ...WeatherBotState.make({ botID: 0x0102 }), missingFromDigest: [storm] }
+    const ask = (status, context) => WeatherRequest.wireText(model.alertsRequest({
+      for: status, in: { sourceState: own, gapState: null, placeOffice: 'EWX', placeCounty: null, ...context },
+    }))
+    assert.equal(ask(WeatherAlertStatus.listedAlert({ botID, identity: storm })), '>w SV.W.EWX.42', 'the one it names')
+    assert.equal(ask(WeatherAlertStatus.lostAlert({ botID })), '>d')
+    assert.equal(ask(WeatherAlertStatus.missedSomething({ botID })), '>w TO.W.EWX.30')
+    assert.equal(ask(WeatherAlertStatus.missedSomething({ botID: 0x0102 }), { gapState: others }), '>w SV.W.EWX.42')
+    assert.equal(ask(WeatherAlertStatus.listOld({ asOf: F.now })), '>d')
+    model.outcomes = {
+      '>w SV.W.EWX.42': {
+        outcome: WeatherRequestOutcome.notAvailable(0), at: F.now,
+        request: WeatherRequest.warning({ identity: 'SV.W.EWX.42' }),
+      },
+    }
+    assert.equal(ask(WeatherAlertStatus.listedAlert({ botID, identity: storm })), '>w TO.W.EWX.30', 'the bot lacks it')
+  })
+
+  it('the caution is built when it falls due, and not while the page is hidden', async () => {
+    let state = {
+      ...WeatherBotState.make({ botID }),
+      lastSeq: 3,
+      lastHeardAt: F.now,
+      lastLiveHeardAt: F.now,
+      numbering: {
+        ...WeatherNumbering.make({ position: 3 }),
+        missing: [{ position: 2, noticedAt: F.now - 7000, isSettled: false }],
+      },
+    }
+    const builds = []
+    const weatherService = {
+      allStates: async () => ({ [botID]: state }),
+      sessionInfo: () => WeatherSessionInfo.make({ startedAt: F.now - 3600_000 }),
+      pendingRequests: () => [],
+      transportLink: async () => null,
+      subscribe: () => () => {},
+    }
+    const { model, host, clock } = F.makeModel({ host: new FakeWeatherHost({ weatherService, isRadioConnected: true }) })
+    const { build } = WeatherScreenBuilder
+    model.builder = { build: (request) => { builds.push(request.now - F.now); return build(request) } }
+    try {
+      await model.start()
+      // Past the five seconds the model waits for a location fix.
+      await clock.advance(6)
+      assert.equal(model.snapshot.cautionDueAt, F.now + 23_000)
+      const before = builds.length
+      await clock.advance(16.5)
+      assert.equal(builds.length, before, 'nothing is due yet')
+      await clock.advance(1)
+      assert.equal(builds.length, before + 1)
+      assert.ok(builds.at(-1) >= 23_000 && builds.at(-1) < 24_000)
+      assert.ok(model.now >= F.now + 23_000)
+      assert.equal(model.snapshot.cautionDueAt, null)
+      assert.equal(model.holder.tasks.has('caution'), false)
+
+      state = {
+        ...state,
+        numbering: { ...state.numbering, missing: [{ position: 2, noticedAt: clock.now, isSettled: false }] },
+      }
+      model.scheduleRebuild()
+      await clock.advance(1)
+      assert.equal(model.holder.tasks.has('caution'), true)
+      host.change({ isVisible: false })
+      assert.equal(model.holder.tasks.has('caution'), false)
+      // The change itself builds once more, which arms nothing.
+      await clock.advance(1)
+      assert.equal(model.holder.tasks.has('caution'), false)
+      const hidden = builds.length
+      await clock.advance(60)
+      assert.equal(builds.length, hidden)
+    } finally {
+      model.stop()
+    }
   })
 
   it('a second call clears only the fingerprint it recorded', () => {

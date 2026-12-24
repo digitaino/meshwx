@@ -19,6 +19,7 @@ import {
   WeatherSessionInfo
 } from './WeatherEvent.js'
 import { WeatherListAsks } from './WeatherListAsks.js'
+import { WeatherNumbering } from './WeatherNumbering.js'
 import { WeatherNumberingLog } from './WeatherNumberingLog.js'
 import { WeatherRequest } from './WeatherRequest.js'
 import {
@@ -608,20 +609,18 @@ export class WeatherService {
     const receivedAt = this.now()
     const before = this.states[key] ?? WeatherBotState.make({ botID })
     // Only a list heard live can be the answer to this phone's own request, and it settles the
-    // numbering gap only when nothing was noticed missing since that request went out.
+    // missing numbers only when nothing was noticed missing since that request went out.
     const ask = !isBacklog && message.name === 'digest'
       ? this.listAsks.answering({ botID, builtAt: dateFromUnixMinutes(message.now_min), at: receivedAt })
       : null
     const answersOwnRequest = ask != null && !ask.gapSinceSend
     const { state: applied, changes } = WeatherStateReducer.apply(message, {
-      to: before, receivedAt, areaCentre: this.areaCentre, answersOwnRequest
+      to: before, receivedAt, areaCentre: this.areaCentre, answersOwnRequest, isBacklog
     })
     for (const line of WeatherNumberingLog.lines({
       before, after: applied, message, changes, receivedAt, isBacklog, hasOwnRequest: ask != null, answersOwnRequest
     })) this.log(line)
-    if (changes.some(({ kind }) => kind === 'sequenceGap' || kind === 'sequenceRestart' || kind === 'outOfOrder')) {
-      this.listAsks.gapNoticed(botID)
-    }
+    if (leftSomethingNewInDoubt(changes, { before, after: applied })) this.listAsks.gapNoticed(botID)
     if (ask != null && changes.some((change) => change.kind === 'digestApplied')) this.listAsks.close(ask.id)
     let state = applied
 
@@ -988,8 +987,8 @@ export class WeatherService {
    * Whether an alert request goes out although its answer arrived in the last five minutes,
    * because the addressed bot's state has something outstanding that the answer did not settle:
    *
-   * - A numbering gap, whatever its age and whatever arrived since: this phone's next request is
-   *   what clears it.
+   * - A doubt in the numbering, whatever its age and whatever arrived since: this phone's next
+   *   request is what clears it.
    * - For `>d`, `>w` and `>w <area>`: a warning a list named that still counts as missing, or an
    *   upgrade whose replacement never came. Whatever arrived evidently did not carry it.
    */
@@ -1000,7 +999,7 @@ export class WeatherService {
     }
     const state = this.states[String(botID)]
     if (state == null) return false
-    if (state.needsDigest) return true
+    if (WeatherNumbering.hasDoubt(state.numbering)) return true
     switch (request.kind) {
       // `>d` is where asking for missing warnings one at a time ends, once the bot has said it
       // has none of them, so it must not wait out the five minutes either.
@@ -1685,6 +1684,20 @@ function warningsTouchingSlot(ugc) {
 /** `radar.32,-98,0` — the lattice square, as both sides of the rule spell it (spec §13). */
 function radarSlot(tile) {
   return `radar.${MeshWXRadarTile.key(tile)}`
+}
+
+/**
+ * Whether a message left something new in doubt. A late arrival did not, and neither did a gap the
+ * message itself explained.
+ */
+function leftSomethingNewInDoubt(changes, { before, after }) {
+  const { numbering } = after
+  return changes.some(({ kind }) => {
+    if (kind === 'sequenceRestart' || kind === 'outOfOrder') return true
+    if (kind !== 'sequenceGap') return false
+    return numbering.unknown?.before === numbering.position
+      || WeatherNumbering.openNumbers(numbering).some((one) => one.position > before.numbering.position)
+  })
 }
 
 /** `Data` is a `Uint8Array`; hex strings are lower case without separators (PORTING.md §3). */

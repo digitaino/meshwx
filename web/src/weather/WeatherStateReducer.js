@@ -3,7 +3,7 @@
 // Deviation from the Swift: Swift takes `state` `inout` and returns the changes. JS reducers stay
 // pure (PORTING.md §3), so every entry point here returns the new state:
 //
-//   apply(message, { to, receivedAt, areaCentre }) -> { state, changes }
+//   apply(message, { to, receivedAt, areaCentre, answersOwnRequest, isBacklog }) -> { state, changes }
 //   pruneExpired(state, { expiredBefore })        -> { state, expired }
 //   dropFutureTimes(state, { now })               -> state
 //   prunePendingUpgrades(state, { olderThan })    -> state
@@ -21,6 +21,7 @@ import {
   UNASKED_FORECAST_KEY,
   UNSTATED_SOURCE,
   WeatherAreaSweepAssembly,
+  WeatherBotState,
   WeatherPendingUpgrade,
   WeatherSeenMessage,
   WeatherStoredCoverage,
@@ -34,6 +35,7 @@ import {
   identityKey,
   identityOf
 } from './WeatherBotState.js'
+import { WeatherNumbering } from './WeatherNumbering.js'
 
 /** Spec §4: the cancel reason that says the warning was upgraded, not simply ended. */
 const CANCEL_REASON_UPGRADED = 2
@@ -60,11 +62,13 @@ export const WeatherStateChange = Object.freeze({
    */
   sequenceRestart({ last, received }) { return { kind: 'sequenceRestart', last, received } },
   /**
-   * A `seq` a little behind the newest accepted one and not a known copy: a late resend or a
-   * reordered delivery. It is applied where it cannot undo something newer, and the gap it
-   * reveals asks for a digest.
+   * A `seq` a little behind the newest accepted one, not a known copy and not a number known to
+   * be missing. It is applied where it cannot undo something newer, and what it reveals asks for a
+   * digest.
    */
   outOfOrder({ seq }) { return { kind: 'outOfOrder', seq } },
+  /** A missing number's own packet, arriving late: that number is no longer missing. */
+  lateArrival({ seq }) { return { kind: 'lateArrival', seq } },
   warningStored(identity, { replacedExisting }) {
     return { kind: 'warningStored', value: identity, replacedExisting }
   },
@@ -139,8 +143,11 @@ export const WeatherStateChange = Object.freeze({
  * arguments, which is what makes each spec rule a one-line test.
  */
 export const WeatherStateReducer = {
-  /** How many accepted messages count as "already seen". */
-  duplicateWindow: 16,
+  /**
+   * How many accepted messages count as "already seen": `reorderWindow` and one more, so every
+   * place a late packet can take is normally remembered and an echo copy is a copy.
+   */
+  duplicateWindow: 33,
   /**
    * After this long without hearing the bot, a repeated `seq` is a new message that wrapped
    * around, not a copy. Seconds.
@@ -160,9 +167,10 @@ export const WeatherStateReducer = {
    * clocks and the minute the bot truncates `now` to. Nothing else: the bot keeps no answer
    * cache (spec §14, revision 2), so a digest is built when it is sent. Seconds.
    *
-   * It also decides which numbering gaps a digest clears, except for the live answer to this
-   * phone's own request: that one was built after the request arrived, so it needs no margin for
-   * what was noticed before the send (spec §17.2, `WeatherListAsks`).
+   * It also decides which missing numbers a digest settles, each by the time it was noticed, except
+   * for two digests that need no margin: one in order that states the alert count, and the live
+   * answer to this phone's own request, which was built after the request arrived (spec §17.2,
+   * `WeatherListAsks`).
    */
   digestMargin: 2 * 60,
   /**
@@ -217,9 +225,12 @@ export const WeatherStateReducer = {
    * coverage statement has no time of its own, so it yields to one already held.
    *
    * `answersOwnRequest`: the message is a digest that answers a request of this phone's, and no
-   * gap was noticed since that request was first sent. It decides the numbering gap only.
+   * gap was noticed since that request was first sent. It decides the missing numbers only.
+   *
+   * `isBacklog`: the message was drained from the radio's queue. Its place in the numbering is
+   * less certain than a live one's, and the rules for the alert count allow for that.
    */
-  apply(message, { to, receivedAt, areaCentre = null, answersOwnRequest = false }) {
+  apply(message, { to, receivedAt, areaCentre = null, answersOwnRequest = false, isBacklog = false }) {
     const seq = message.seq
     const fingerprint = WeatherStateReducer.fingerprint(message)
     const isLongSilence = to.lastHeardAt != null
@@ -245,41 +256,17 @@ export const WeatherStateReducer = {
     }
 
     const changes = []
-    let isOutOfOrder = false
-    let noticedGap = false
-    if (state.lastSeq != null) {
-      const lastSeq = state.lastSeq
-      const forward = (seq - lastSeq) & 0xff
-      // After a long silence nothing about the old `seq` can be trusted: anything but the next
-      // number is a gap.
-      const place = isLongSilence && forward !== 1 ? 'ahead' : position(forward)
-      switch (place) {
-        case 'next':
-          state.lastSeq = seq
-          break
-        case 'ahead':
-          changes.push(WeatherStateChange.sequenceGap({ expected: (lastSeq + 1) & 0xff, received: seq }))
-          markGap(state, receivedAt)
-          noticedGap = true
-          state.lastSeq = seq
-          break
-        case 'behind':
-          isOutOfOrder = true
-          changes.push(WeatherStateChange.outOfOrder({ seq }))
-          markGap(state, receivedAt)
-          noticedGap = true
-          break
-        default:
-          changes.push(WeatherStateChange.sequenceRestart({ last: lastSeq, received: seq }))
-          markGap(state, receivedAt)
-          noticedGap = true
-          state.lastSeq = seq
-          state.recentMessages = []
-          break
-      }
-    } else {
-      state.lastSeq = seq
-    }
+    const placed = place(message, {
+      numbering: to.numbering, lastSeq: to.lastSeq, receivedAt, isLongSilence, isBacklog,
+      lastLiveHeardAt: to.lastLiveHeardAt
+    })
+    const isOutOfOrder = placed.kind === 'late' || placed.kind === 'unplaced'
+    if (placed.change != null) changes.push(placed.change)
+    if (!isOutOfOrder) state.lastSeq = seq
+    if (placed.kind === 'restart') state.recentMessages = []
+    const isStale = isStaleCarrier(message, { numbering: to.numbering, isBacklog, lastLiveHeardAt: to.lastLiveHeardAt })
+    const numbered = heard(message, { placed, receivedAt, isBacklog, isStale })
+    state.numbering = numbered.numbering
     state.recentMessages.push(WeatherSeenMessage.make({ seq, fingerprint }))
     if (state.recentMessages.length > WeatherStateReducer.duplicateWindow) {
       state.recentMessages = state.recentMessages.slice(-WeatherStateReducer.duplicateWindow)
@@ -298,10 +285,9 @@ export const WeatherStateReducer = {
 
     // A message whose own time is in the future is not stored as the newest of anything (spec
     // §17.5). A warning's is its issue time, and that one costs only the issue time.
-    const ownMinutes = messageMinutes(message)
-    if (ownMinutes != null && WeatherStateReducer.isAhead(ownMinutes, { of: receivedAt })) {
-      changes.push(WeatherStateChange.futureTimeRejected({ minutes: ownMinutes }))
-      if (message.name !== 'warning') return { state, changes }
+    if (hasFutureTime(message, { receivedAt })) {
+      changes.push(WeatherStateChange.futureTimeRejected({ minutes: messageMinutes(message) }))
+      if (message.name !== 'warning') return { state: withNumberingKept(state), changes }
     }
 
     switch (message.name) {
@@ -318,7 +304,9 @@ export const WeatherStateReducer = {
         break
       case 'digest':
         changes.push(applyDigest(message, {
-          state, receivedAt, areaCentre, answersOwnRequest: answersOwnRequest && !noticedGap
+          state, receivedAt, areaCentre, place: placed.place,
+          settlesByCount: numbered.hasCount && ['next', 'ahead', 'silence', 'late'].includes(placed.kind),
+          answersOwnRequest: answersOwnRequest && ['first', 'next', 'late'].includes(placed.kind)
         }))
         break
       case 'observations':
@@ -356,7 +344,7 @@ export const WeatherStateReducer = {
         changes.push(WeatherStateChange.unknownType({ rawType: message.type }))
         break
     }
-    return { state, changes }
+    return { state: withNumberingKept(state), changes }
   },
 
   /**
@@ -441,7 +429,9 @@ export const WeatherStateReducer = {
     let next = state
     const change = (patch) => { next = { ...next, ...patch } }
     if (next.digest != null && ahead(next.digest.digest.now_min)) {
-      change({ digest: null, missingFromDigest: [] })
+      change({
+        digest: null, missingFromDigest: [], numbering: { ...next.numbering, listPosition: null }
+      })
     }
     const observations = {}
     let observationsChanged = false
@@ -830,6 +820,112 @@ function position(forward) {
 }
 
 /**
+ * A message's place in the bot's run, and the numbering once it is taken:
+ * `{ kind, place, numbering, change }`. `kind` is `first`, `next`, `ahead`, `silence`, `restart`,
+ * `late` or `unplaced`; `place` is null for the last.
+ */
+function place(message, { numbering, lastSeq, receivedAt, isLongSilence, isBacklog, lastLiveHeardAt }) {
+  const { seq } = message
+  if (lastSeq == null) {
+    return { kind: 'first', place: seq, numbering: { ...numbering, position: seq }, change: null }
+  }
+  const forward = (seq - lastSeq) & 0xff
+  const ahead = numbering.position + (forward === 0 ? 256 : forward)
+  const gap = WeatherStateChange.sequenceGap({ expected: (lastSeq + 1) & 0xff, received: seq })
+  const newRun = () => WeatherNumbering.lostTrack(numbering, { before: ahead, position: ahead, receivedAt })
+  // After a long silence nothing about the old `seq` can be trusted: anything but the next
+  // number is a gap.
+  if (isLongSilence && forward !== 1) return { kind: 'silence', place: ahead, numbering: newRun(), change: gap }
+  switch (position(forward)) {
+    case 'next':
+    case 'ahead':
+      return {
+        kind: forward === 1 ? 'next' : 'ahead',
+        place: ahead,
+        numbering: WeatherNumbering.advanced(numbering, { to: ahead, receivedAt }),
+        change: forward === 1 ? null : gap
+      }
+    case 'behind': {
+      const late = WeatherNumbering.latePlace(numbering, {
+        behind: 256 - forward, receivedAt, lastLiveHeardAt, isBacklog
+      })
+      if (late != null) {
+        return {
+          kind: 'late',
+          place: late,
+          numbering: WeatherNumbering.filled(numbering, late),
+          change: WeatherStateChange.lateArrival({ seq })
+        }
+      }
+      return {
+        kind: 'unplaced',
+        place: null,
+        numbering: WeatherNumbering.lostTrack(numbering, { before: numbering.position + 1, receivedAt }),
+        change: WeatherStateChange.outOfOrder({ seq })
+      }
+    }
+    default:
+      return {
+        kind: 'restart',
+        place: ahead,
+        numbering: newRun(),
+        change: WeatherStateChange.sequenceRestart({ last: lastSeq, received: seq })
+      }
+  }
+}
+
+/**
+ * Whether a list or an Observations from the radio's queue may be older than its place says.
+ * `numbering` is as it stood before the message: a long silence or a restart drops the counts held,
+ * and a list older than the last of them is stale all the same.
+ */
+function isStaleCarrier(message, { numbering, isBacklog, lastLiveHeardAt }) {
+  if (message.name !== 'digest' && message.name !== 'observations') return false
+  return WeatherNumbering.isStale(numbering, {
+    ownTime: dateFromUnixMinutes(messageMinutes(message)), isList: message.name === 'digest', isBacklog, lastLiveHeardAt
+  })
+}
+
+/**
+ * What a placed message says about the numbering beyond its own place: an alert packet, a piece of
+ * an answer, or the alert count. `hasCount`: it is a list or an Observations whose count can be used.
+ */
+function heard(message, { placed, receivedAt, isBacklog, isStale }) {
+  let { numbering } = placed
+  const { place: at } = placed
+  if (at == null) return { numbering, hasCount: false }
+  switch (message.name) {
+    case 'warning': case 'cancel':
+      // A queued one's place cannot be checked, so no count is compared across it.
+      numbering = isBacklog ? WeatherNumbering.brokenAt(numbering, at) : WeatherNumbering.heardAlert(numbering, at)
+      return { numbering, hasCount: false }
+    case 'text': case 'packed_text': case 'area_sweep': {
+      const { idx: index, total, group } = message
+      if (index < total && message.seq === ((group + index) & 0xff)) {
+        numbering = WeatherNumbering.heardPiece(numbering, at, { index })
+      }
+      return { numbering, hasCount: false }
+    }
+    case 'digest': case 'observations': {
+      const ownTime = dateFromUnixMinutes(messageMinutes(message))
+      const hasCount = message.alerts_sent != null && !hasFutureTime(message, { receivedAt }) && !isStale
+      numbering = hasCount
+        ? WeatherNumbering.heardCount(numbering, at, {
+          count: message.alerts_sent, time: Math.min(ownTime, receivedAt), receivedAt, isLate: placed.kind === 'late'
+        })
+        : WeatherNumbering.brokenAt(numbering, at)
+      return { numbering, hasCount }
+    }
+    default:
+      return { numbering, hasCount: false }
+  }
+}
+
+function withNumberingKept(state) {
+  return WeatherBotState.withMirrors({ ...state, numbering: WeatherNumbering.trimmed(state.numbering) })
+}
+
+/**
  * Whether a warning arriving out of order would undo something newer: its identity was cancelled
  * in the last hour (the warning went out before its cancel), or the held copy came in a message
  * sent after this one (a `seq` up to `reorderWindow` ahead, received recently). A held copy
@@ -861,6 +957,11 @@ function messageMinutes(message) {
     case 'warning': return message.issued_min ?? null
     default: return null
   }
+}
+
+function hasFutureTime(message, { receivedAt }) {
+  const minutes = messageMinutes(message)
+  return minutes != null && WeatherStateReducer.isAhead(minutes, { of: receivedAt })
 }
 
 /** Two area runs of one kind in one state that share a number. */
@@ -921,11 +1022,6 @@ function segmentDistance(a, b) {
   const length = dx * dx + dy * dy
   const along = length === 0 ? 0 : Math.max(0, Math.min(1, -(a.x * dx + a.y * dy) / length))
   return Math.hypot(a.x + along * dx, a.y + along * dy)
-}
-
-function markGap(state, date) {
-  state.needsDigest = true
-  state.gapDetectedAt = Math.max(state.gapDetectedAt ?? date, date)
 }
 
 // MARK: - Warnings
@@ -1020,8 +1116,15 @@ function boundingBox(polygon) {
 
 // MARK: - Digest
 
-function applyDigest(digest, { state, receivedAt, areaCentre, answersOwnRequest }) {
-  if (state.digest != null && digest.now_min < state.digest.digest.now_min) {
+/**
+ * `place` is the list's place in the numbering, null when it has none. `settlesByCount`: it arrived
+ * in order, or late into its own place, and states the alert count.
+ */
+function applyDigest(digest, { state, receivedAt, areaCentre, answersOwnRequest, place: at, settlesByCount }) {
+  const { listPosition } = state.numbering
+  // Two lists of one minute can arrive in the wrong order: the place tells which was sent first.
+  const wasSentBefore = at != null && listPosition != null && at < listPosition
+  if (state.digest != null && (digest.now_min < state.digest.digest.now_min || wasSentBefore)) {
     return WeatherStateChange.digestIgnoredOlder({ builtMinutes: digest.now_min })
   }
   const speaksBefore = dateFromUnixMinutes(digest.now_min) - WeatherStateReducer.digestMargin * 1000
@@ -1073,8 +1176,9 @@ function applyDigest(digest, { state, receivedAt, areaCentre, answersOwnRequest 
       ([, pending]) => pending.cancelledAt >= speaksBefore || !speaksFor(pending.warning)
     )
   )
-  // Spec §17.2: which lists clear a numbering gap. One that may have been cut never does.
-  if (digest.entries.length < MeshWXWire.digestMayBeCutAt) {
+  // Spec §17.2: what a list settles, always and only what is before it. One that may have been cut
+  // settles nothing, and neither does one whose place is not known.
+  if (at != null && digest.entries.length < MeshWXWire.digestMayBeCutAt) {
     // `state.warnings` is what is left after the list has ended what it can. An answer that leaves
     // out a warning heard too close to its build time to end it proves nothing about the gap:
     // either that warning's cancel was lost, or the list was built before the warning.
@@ -1084,12 +1188,12 @@ function applyDigest(digest, { state, receivedAt, areaCentre, answersOwnRequest 
         && stored.warning.expires_min > digest.now_min
         && speaksFor(stored.warning)
     )
-    const settlesAsAnswer = answersOwnRequest && !isInDoubt
-    if (state.gapDetectedAt == null || settlesAsAnswer || state.gapDetectedAt < speaksBefore) {
-      state.needsDigest = false
-      state.gapDetectedAt = null
-    }
+    const settlesAll = (settlesByCount || answersOwnRequest) && !isInDoubt
+    state.numbering = WeatherNumbering.settled(state.numbering, {
+      before: at, noticedBefore: settlesAll ? null : speaksBefore
+    })
   }
+  state.numbering = { ...state.numbering, listPosition: at }
   state.digest = WeatherStoredDigest.make({ digest, receivedAt })
   state.missingFromDigest = missing
   return WeatherStateChange.digestApplied({ missing, removed })

@@ -16,7 +16,9 @@ class Bot {
 
   lines(message, receivedAt = F.t0, { isBacklog = false, hasOwnRequest = false, answersOwnRequest = false } = {}) {
     const before = this.state
-    const { state: after, changes } = WeatherStateReducer.apply(message, { to: before, receivedAt, answersOwnRequest })
+    const { state: after, changes } = WeatherStateReducer.apply(message, {
+      to: before, receivedAt, answersOwnRequest, isBacklog
+    })
     this.state = after
     return WeatherNumberingLog.lines({
       before, after, message, changes, receivedAt, isBacklog, hasOwnRequest, answersOwnRequest
@@ -62,12 +64,14 @@ describe('WeatherNumberingLog', () => {
       `Bot 19578: gap kept by the list built at ${built} (${count} entries): ${reason}`
 
     assert.deepStrictEqual(gapped().lines(list(4, at + 3), F.t0 + minutes(3), answer), [
+      'Bot 19578: 2 settled by the list',
       cleared(at + 3, 0, 'built more than 2 minutes after the gap')
     ])
-    assert.deepStrictEqual(new Bot({ needsDigest: true }).lines(list(1)), [
+    assert.deepStrictEqual(new Bot(WeatherBotState.raiseUnknown(WeatherBotState.make({ botID: F.botID }), { at: null })).lines(list(1)), [
       cleared(at, 0, 'the gap had no time')
     ])
     assert.deepStrictEqual(gapped().lines(list(4), F.t0 + 10_000, answer), [
+      'Bot 19578: 2 settled by the list',
       cleared(at, 0, "it answers this phone's request")
     ])
 
@@ -110,5 +114,66 @@ describe('WeatherNumberingLog', () => {
     const list = F.digest({ seq: 4, entries: [] })
     assert.equal(bot.lines(list).length, 1)
     assert.deepStrictEqual(bot.lines(list), [])
+  })
+
+  it('each new line, as text', () => {
+    const b = 'Bot 19578: '
+    const O = (seq, alertsSent = null) => F.observations({ seq, stations: [[202, 88]], alertsSent })
+    const piece = (index, total = 4) => F.text({ seq: 10 + index, group: 10, index, total, text: 'x' })
+    const live = (messages, fields = {}) => {
+      const bot = new Bot({ lastLiveHeardAt: F.t0, ...fields })
+      for (const message of messages) bot.lines(message)
+      return bot
+    }
+    assert.deepStrictEqual(live([O(1), O(3)]).lines(O(2)), [`${b}late 2 (type 4), no longer missing`])
+    assert.deepStrictEqual(live([O(9)]).lines(piece(1)), [
+      `${b}gap, expected 10, got 11 (type 6), 1 missed`, `${b}10 excused, a piece of the answer 10`
+    ])
+
+    // The counts.
+    assert.deepStrictEqual(live([O(10, 5)]).lines(O(12, 5)), [
+      `${b}gap, expected 11, got 12 (type 4), 1 missed`,
+      `${b}alert count 10 to 12: 0 sent, 0 received, none of 11 was an alert`
+    ])
+    assert.deepStrictEqual(live([O(10, 5), F.warning({ seq: 14 })]).lines(O(16, 6)).at(-1),
+      `${b}alert count 10 to 16: 1 sent, 1 received, none of 11-13, 15 was an alert`)
+    assert.deepStrictEqual(live([O(10, 5)]).lines(O(11, 5)), [], 'nothing was missing')
+    const lossy = live([O(10, 5)])
+    assert.deepStrictEqual(lossy.lines(O(12, 6)).at(-1), `${b}alert count 10 to 12: 1 sent, 0 received, an alert was missed`)
+    assert.deepStrictEqual(lossy.lines(F.warning({ seq: 11 })), [
+      `${b}late 11 (type 1), no longer missing`, `${b}alert count 10 to 12: 1 sent, 1 received`
+    ])
+    assert.deepStrictEqual(live([O(10, 5), F.warning({ seq: 11 })]).lines(O(12, 5)), [
+      `${b}alert count 10 to 12: 0 sent, 1 received, not understood`
+    ])
+    const broken = live([O(10, 5), O(11)])
+    assert.deepStrictEqual(broken.lines(O(12, 5)), [`${b}alert counts at 10 and 12 cannot be compared`])
+    assert.deepStrictEqual(broken.lines(F.forecast({ seq: 13 })), [], 'said once')
+
+    const far = live([O(10), O(12)])
+    far.lines(F.forecast({ seq: 139 }))
+    assert.deepStrictEqual(far.lines(F.forecast({ seq: 140 })), [
+      `${b}nothing before 12 is tracked any more, only a list can settle it`
+    ])
+
+    // Lists.
+    const at = F.t0Minutes
+    const list = (seq, alertsSent = 5, entries = []) => F.digest({ seq, alertsSent, entries })
+    const tail = (count = 0) => `the list built at ${at} (${count} entries): `
+    assert.deepStrictEqual(live([O(10, 5), O(12)]).lines(list(14)), [
+      `${b}gap, expected 13, got 14 (type 3), 1 missed`,
+      `${b}alert counts at 10 and 14 cannot be compared`,
+      `${b}11, 13 settled by the list`,
+      `${b}gap cleared by ${tail()}it states the alert count`
+    ])
+    const kept = (bot, message, options) => bot.lines(message, F.t0, options).at(-1)
+    const because = (reason, count = 0) => `${b}gap kept by ${tail(count)}${reason}`
+    assert.equal(kept(live([O(100)]), list(50)), because('its place in the numbering is not known'))
+    assert.equal(kept(live([O(100)]), list(98)), because('its place in the numbering is not known'))
+    assert.equal(kept(live([O(1), O(5)]), list(3)), because('something was missed after it'))
+    assert.equal(kept(live([O(1), O(3), F.warning({ seq: 4 })]), list(5)),
+      because('it leaves out a warning heard just before it'))
+    assert.equal(kept(live([O(1), O(3)]), list(4, null), { isBacklog: true }),
+      because('not built more than 2 minutes after the gap'))
   })
 })

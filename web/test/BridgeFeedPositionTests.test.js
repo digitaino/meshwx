@@ -195,7 +195,7 @@ describe('The bridge feed over a saved state', () => {
     transmit(bridge, 1, 60)
     const only = await visit({ bridge, kv, at: endOf(60) })
     assert.equal(only.loaded, null)
-    assert.equal(only.state.recentMessages.length, 16)
+    assert.equal(only.state.recentMessages.length, 33)
     assert.equal(only.state.lastSeq, 60)
     assert.deepStrictEqual(only.log.filter((line) => line.includes('skipped')), [])
   })

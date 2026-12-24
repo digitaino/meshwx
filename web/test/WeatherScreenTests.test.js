@@ -4,6 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { MeshWXCompass, MeshWXGeo, MeshWXSky, MeshWXTables } from '../src/meshwx/index.js'
+import { WeatherBotState, WeatherNumbering } from '../src/weather/index.js'
 import {
   WeatherAlertItems,
   WeatherAlertPlacement,
@@ -19,11 +20,13 @@ import {
   WeatherOtherPlace,
   WeatherPlace,
   WeatherPrimaryStation,
+  WeatherRadioRow,
   WeatherStations,
 } from '../src/screen/index.js'
 import {
   botState,
   digest,
+  identityKey,
   loadedGeometry,
   loadGeometry,
   loadTables,
@@ -32,6 +35,7 @@ import {
   UnloadedGeometry,
   warning,
   WeatherPhoneFixture as P,
+  raiseUnknown,
 } from './helpers/screen-fixture.js'
 
 const tables = await loadTables()
@@ -404,8 +408,8 @@ test('offline, stale feed, missed messages, and an old list each withhold the ch
   )
 
   assert.deepEqual(
-    statusOf(listening((state) => { state.needsDigest = true }), { place: P.place(P.austin) }),
-    WeatherAlertStatus.missedMessages({ botID: P.botID }),
+    statusOf(listening((state) => { raiseUnknown(state) }), { place: P.place(P.austin) }),
+    WeatherAlertStatus.missedSomething({ botID: P.botID, since: null, showsNone: false, isWaiting: false }),
   )
 
   const old = P.state()
@@ -419,8 +423,11 @@ test('offline, stale feed, missed messages, and an old list each withhold the ch
 test('a quiet home office withholds calm below the other statuses, a feed that never delivered above them', () => {
   const quiet = P.state()
   quiet.digest = storedDigest({ builtMinutes: P.nowMinutes - 20, feedHealth: 75, receivedAt: P.now })
-  quiet.needsDigest = true
-  assert.deepEqual(statusOf({ [String(P.botID)]: quiet }, { place: P.place(P.austin) }), WeatherAlertStatus.missedMessages({ botID: P.botID }))
+  raiseUnknown(quiet)
+  assert.deepEqual(
+    statusOf({ [String(P.botID)]: quiet }, { place: P.place(P.austin) }),
+    WeatherAlertStatus.missedSomething({ botID: P.botID, since: null, showsNone: false, isWaiting: false }),
+  )
   assert.deepEqual(
     statusOf({ [String(P.botID)]: quiet }, { place: P.place(P.austin), connected: false }),
     WeatherAlertStatus.radioOffline({ listAsOf: (P.nowMinutes - 20) * 60000 }),
@@ -428,7 +435,7 @@ test('a quiet home office withholds calm below the other statuses, a feed that n
 
   const never = P.state()
   never.digest = storedDigest({ builtMinutes: P.nowMinutes - 20, feedHealth: 255, receivedAt: P.now })
-  never.needsDigest = true
+  raiseUnknown(never)
   assert.deepEqual(statusOf({ [String(P.botID)]: never }, { place: P.place(P.austin) }), WeatherAlertStatus.feedNeverReceived)
   assert.deepEqual(
     statusOf({ [String(P.botID)]: never }, { place: P.place(P.austin), connected: false }),
@@ -447,8 +454,174 @@ test('the status, the radio row and Update forget a listed warning that has ende
     state.missingFromDigest = [identity]
     state.lastLiveHeardAt = P.now
   }), { place: P.place(P.austin) })
-  assert.deepEqual(statusWith(5), WeatherAlertStatus.missedMessages({ botID: P.botID }))
+  assert.deepEqual(
+    statusWith(5),
+    WeatherAlertStatus.listedAlert({ botID: P.botID, identity: { event: 3, office: 35, etn: 77 } }),
+  )
   assert.deepEqual(statusWith(-5), WeatherAlertStatus.clear({ asOf: (P.nowMinutes - 20) * 60000 }))
+})
+
+// MARK: - Something this phone missed (spec §18.8)
+
+const builtAt = (P.nowMinutes - 20) * 60_000
+const otherID = 0x0102
+const second = 1000
+
+/**
+ * A numbering at place 20 whose list is at place 10, with numbers missing at `[place, seconds ago]`.
+ */
+function numbering({ missing = [], listPosition = 10, ...fields } = {}) {
+  return {
+    ...WeatherNumbering.make({ position: 20 }),
+    listPosition,
+    missing: missing.map(([position, ago]) => ({ position, noticedAt: P.now - ago * second, isSettled: false })),
+    ...fields,
+  }
+}
+
+/** A bot with a fresh list covering Austin, heard a moment ago. */
+function covering({ botID = P.botID, builtMinutesAgo = 20, numbered = {}, ...fields } = {}) {
+  return {
+    ...P.state(),
+    botID,
+    lastLiveHeardAt: P.now - 10 * second,
+    digest: storedDigest({ builtMinutes: P.nowMinutes - builtMinutesAgo, receivedAt: P.now - 1190 * second }),
+    numbering: numbering(numbered),
+    ...fields,
+  }
+}
+
+function statusAmong(list, { now = P.now, source = P.botID } = {}) {
+  const states = Object.fromEntries(list.map((state) => [String(state.botID), state]))
+  const place = P.place(P.austin)
+  return WeatherAlertStatus.evaluate({
+    place, coverage: WeatherCoverage.make({ states, tables, now }), states,
+    items: WeatherAlertItems.make({ states, place, geometry, tables, now }),
+    isRadioConnected: true, sessionStartedAt: P.now - 7200 * second, tables, now, sourceBotID: source,
+  })
+}
+
+const missed = (fields = {}) => WeatherAlertStatus.missedSomething({ botID: P.botID, ...fields })
+const heldWarnings = (...list) => Object.fromEntries(list.map((one) => [identityKey(one.warning), one]))
+const tornado = { event: 1, office: 35, etn: 30 }
+const storm = { event: 3, office: 35, etn: 42 }
+
+test('the check goes at once and the caution comes after thirty seconds', () => {
+  const state = covering({ numbered: { missing: [[12, 0]] } })
+  const waiting = missed({ since: builtAt, showsNone: true, isWaiting: true })
+  assert.deepEqual(statusAmong([state]), waiting)
+  assert.deepEqual(statusAmong([state], { now: P.now + 29 * second }), waiting)
+  assert.deepEqual(statusAmong([state], { now: P.now + 30 * second }), missed({ since: builtAt, showsNone: true }))
+  assert.equal(WeatherBotState.cautionDueAt(state, { at: P.now }), P.now + 30 * second)
+  assert.equal(WeatherBotState.cautionDueAt(state, { at: P.now + 30 * second }), null)
+
+  // With no dated line to stand in its place the caution shows at once.
+  assert.deepEqual(statusAmong([covering({ numbered: { missing: [[5, 0]] } })]), missed())
+  // A status that claims nothing stands for the thirty seconds.
+  const quiet = covering({ numbered: { missing: [[12, 0]] } })
+  quiet.digest = storedDigest({ builtMinutes: P.nowMinutes - 20, feedHealth: 75, receivedAt: P.now - 1190 * second })
+  assert.equal(statusAmong([quiet]).kind, 'feedQuiet')
+  assert.deepEqual(statusAmong([quiet], { now: P.now + 30 * second }), missed({ since: builtAt }))
+  // A loss the count shows waits while its number may still arrive, and not without one.
+  const pair = [
+    { position: 11, count: 5, time: P.now - 60 * second, receivedAt: P.now - 60 * second, follows: true },
+    { position: 13, count: 6, time: P.now, receivedAt: P.now, follows: true },
+  ]
+  const lossy = covering({ numbered: { missing: [[12, 0]], carriers: pair } })
+  assert.deepEqual(statusAmong([lossy]), waiting)
+  assert.deepEqual(statusAmong([lossy], { now: P.now + 30 * second }), WeatherAlertStatus.lostAlert({ botID: P.botID }))
+  assert.equal(statusAmong([covering({ numbered: { carriers: pair } })]).kind, 'lostAlert')
+})
+
+test('the time is shown only when every loss is after the list', () => {
+  const statusWith = (numbered, fields = {}) =>
+    statusAmong([covering({ numbered: { missing: [[12, 60]], ...numbered }, ...fields })])
+  assert.deepEqual(statusWith({}), missed({ since: builtAt, showsNone: true }))
+  assert.deepEqual(statusWith({ missing: [[8, 60], [12, 60]] }), missed(), 'one below the list')
+  assert.deepEqual(statusWith({ unknown: { before: 9, noticedAt: P.now - 60 * second } }), missed(), 'an unknown')
+  assert.deepEqual(statusWith({ listPosition: null }), missed(), 'a list without a place')
+  const upgraded = { ...storedWarning({ receivedAt: P.now }), cancelledAt: P.now }
+  assert.equal(
+    WeatherBotState.missedSince(covering({ numbered: { missing: [[12, 60]] }, pendingUpgrades: { '3.35.42': upgraded } }), { at: P.now }),
+    null,
+    'an unfinished upgrade',
+  )
+  const listed = covering({ numbered: { missing: [[12, 60]] }, missingFromDigest: [storm] })
+  assert.equal(WeatherBotState.missedSince(listed, { at: P.now }), null, 'a listed warning missing')
+})
+
+test('an old list speaks before an unknown loss, and after a lost or listed alert', () => {
+  const old = (fields) => statusAmong([covering({ builtMinutesAgo: 200, ...fields })]).kind
+  assert.equal(old({ numbered: { missing: [[12, 60]] } }), 'listOld')
+  assert.equal(old({ numbered: { lost: { before: 12, noticedAt: P.now - 60 * second } } }), 'lostAlert')
+  assert.equal(old({ missingFromDigest: [storm] }), 'listedAlert')
+})
+
+test('a listed alert is named by importance, before a lost one', () => {
+  const state = covering({
+    missingFromDigest: [storm, tornado], numbered: { lost: { before: 12, noticedAt: null } },
+  })
+  assert.deepEqual(statusAmong([state]), WeatherAlertStatus.listedAlert({ botID: P.botID, identity: tornado }))
+})
+
+test('a listed alert another radio delivered is not said to be missing, and is not calm', () => {
+  // Over Dallas, so it is no row on the page of Austin.
+  const far = storedWarning({
+    polygon: [[32.8, -96.9], [32.8, -96.7], [32.7, -96.7], [32.7, -96.9]], receivedAt: P.now - 60 * second,
+  })
+  const listing = covering({ missingFromDigest: [storm] })
+  const holding = covering({ botID: otherID, warnings: heldWarnings(far) })
+  assert.deepEqual(statusAmong([listing, holding]), missed())
+  // Expired in the other's hands, it is missing after all.
+  const ended = { ...far, warning: { ...far.warning, expires_min: P.nowMinutes - 1 } }
+  assert.equal(statusAmong([listing, { ...holding, warnings: heldWarnings(ended) }]).kind, 'listedAlert')
+})
+
+test("with two radios the line has the named one's time", () => {
+  const calm = covering()
+  const gapped = (builtMinutesAgo) =>
+    covering({ botID: otherID, builtMinutesAgo, numbered: { missing: [[12, 60]] } })
+  assert.deepEqual(
+    statusAmong([calm, gapped(50)]),
+    missed({ botID: otherID, since: (P.nowMinutes - 50) * 60_000, showsNone: true }),
+  )
+  // Its own list is old while the other's is fresh: no "No alerts here" from it.
+  assert.deepEqual(
+    statusAmong([calm, gapped(200)]), missed({ botID: otherID, since: (P.nowMinutes - 200) * 60_000 }),
+  )
+})
+
+test('a loss waiting on one radio does not hide an older one on the other', () => {
+  const waiting = covering({ numbered: { missing: [[12, 5]] } })
+  const older = covering({ botID: otherID, builtMinutesAgo: 50, numbered: { missing: [[12, 60]] } })
+  assert.deepEqual(
+    statusAmong([waiting, older]),
+    missed({ botID: otherID, since: (P.nowMinutes - 50) * 60_000, showsNone: true }),
+  )
+  assert.equal(statusAmong([waiting, covering({ botID: otherID })]).isWaiting, true)
+})
+
+test('under an alert that covers the place an unknown loss claims nothing about none', () => {
+  const warnings = heldWarnings(storedWarning({ receivedAt: P.now - 60 * second }))
+  const state = (ago) => covering({ warnings, numbered: { missing: [[12, ago]] } })
+  assert.equal(statusAmong([state(5)]).kind, 'rowsSpeak')
+  assert.deepEqual(statusAmong([state(60)]), missed({ since: builtAt }))
+})
+
+test('a new gap every twenty seconds does not hold the caution back', () => {
+  const state = covering({ numbered: { missing: [[12, 40], [14, 20], [16, 0]] } })
+  assert.deepEqual(statusAmong([state]), missed({ since: builtAt, showsNone: true }))
+  // Nor does a newer loss folded into a stored one, which moves its time on.
+  const stored = covering({ numbered: { missing: [[12, 0]], lost: { before: 12, noticedAt: P.now } } })
+  assert.equal(WeatherBotState.isWaiting(stored, { at: P.now }), false)
+  assert.deepEqual(statusAmong([stored]), missed({ since: builtAt, showsNone: true }))
+})
+
+test('the last row is orange from the first second', () => {
+  const state = covering({ numbered: { missing: [[12, 0]] } })
+  const row = (one) => WeatherRadioRow.make({ source: { lastLiveHeardAt: P.now }, state: one, now: P.now })
+  assert.equal(WeatherRadioRow.needsAttention(row(state)), true)
+  assert.equal(WeatherRadioRow.needsAttention(row(covering())), false)
 })
 
 test('a watch the bot sends as office 0 does not say which office it carries', () => {

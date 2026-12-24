@@ -48,7 +48,9 @@
  "weather.alertStatus.feedNone": "%@ heeft niets van de weerdienst ontvangen. Nieuwe waarschuwingen komen mogelijk niet bij je aan.",
  "weather.alertStatus.feedQuiet": "%1$@ heeft al %2$@ niets gehad van zijn eigen kantoor van de weerdienst. Dat is normaal in een rustige nacht, maar de aanvoer kan ook uitgevallen zijn.",
  "weather.alertStatus.radioOffline": "Je radio is niet verbonden. Laatste waarschuwingslijst: stand van %@.",
- "weather.alertStatus.missedMessages": "Deze telefoon heeft berichten van %@ gemist. Er kunnen waarschuwingen ontbreken.",
+ "weather.alertStatus.missedMessages": "Sinds %1$@ heeft deze telefoon iets van %2$@ gemist. Het kan een waarschuwing zijn geweest.",
+ "weather.alertStatus.listedAlert": "%1$@ vermeldt een waarschuwing die deze telefoon niet heeft ontvangen: %2$@. Die geldt mogelijk voor deze plaats.",
+ "weather.alertStatus.lostAlert": "Deze telefoon heeft een bericht van %@ over een waarschuwing gemist.",
  "weather.alertStatus.listOld": "Laatste waarschuwingslijst: stand van %@.",
  "weather.alertStatus.locationOld": "Je locatie is %@.",
  "weather.alertStatus.coverageUnknown": "%@ heeft nog geen stationsrapport gestuurd, dus het gedekte gebied is niet bekend. Dat rapport komt ongeveer elk uur.",
@@ -547,5 +549,8 @@
  "weather.radar.loop.frame": "%1$@ · %2$lld van %3$lld",
  "weather.radar.loop.missing": "Er ontbreken beelden van dit uur.",
  "weather.radar.loop.request.title": "Radar, laatste uur",
- "weather.radar.cached.frames": "%lld beelden"
+ "weather.radar.cached.frames": "%lld beelden",
+ "weather.alertsLine.none": "Geen waarschuwingen hier om %@",
+ "weather.radio.mayMiss": "Er kunnen waarschuwingen ontbreken",
+ "weather.radio.missedDetail": "Het kan ook een meting of een radarbeeld zijn geweest. De volledige waarschuwingslijst geeft uitsluitsel. Die komt elke 3 uur, of vraag hem nu op."
 }

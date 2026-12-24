@@ -20,8 +20,8 @@ import { WeatherAlertStatus } from './WeatherAlerts.js'
  * - `heardAt`: live traffic only — a backlog drained from your radio's queue at connect is not the
  *   radio being in range now. Null with nothing heard live this session.
  * - `listBuiltAt`: when the alert list was built, on the bot's clock. Null when none has arrived.
- * - `missedMessages`: a gap, a warning the list named that still counts as missing, or an
- *   unfinished upgrade.
+ * - `missedMessages`: a doubt in the bot's numbering, from its first second, a warning the list named
+ *   that still counts as missing, or an unfinished upgrade.
  * - `listIsOld`: the list is older than its three-hour cadence allows, or none has arrived at all.
  *
  * The Swift memberwise initialiser is not exported: `make` is the Swift's own static factory, and

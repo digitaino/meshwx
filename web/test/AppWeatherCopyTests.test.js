@@ -130,11 +130,29 @@ describe('Weather copy', () => {
     assert.equal(line?.caption, 'Connect your radio to ask WX-AUS')
   })
 
-  it('the line about missed messages names the bot that missed them', () => {
-    const line = WeatherCopy.alertStatus(WeatherAlertStatus.missedMessages({ botID: 0x0102 }), {
-      source: 'WX-AUS', botName: (botID) => (botID === 0x0102 ? 'WX-SAT' : null), now: F.now,
+  it('the line about something missed names the bot it was missed from', () => {
+    const lineOf = (one) => WeatherCopy.alertStatus(one, {
+      source: 'WX-AUS', botName: (botID) => (botID === 0x0102 ? 'WX-SAT' : null), tables, now: F.now,
+      timeZone: F.timeZone, locale: F.locale,
     })
-    assert.equal(line.text, 'This phone missed messages from WX-SAT. Some alerts may be missing.')
+    const botID = 0x0102
+    assert.equal(
+      lineOf(WeatherAlertStatus.missedSomething({ botID, since: F.eightOhTwo })).text,
+      'Since 8:02 PM, this phone missed something from WX-SAT. It could have been an alert.',
+    )
+    assert.equal(
+      lineOf(WeatherAlertStatus.lostAlert({ botID })).text, 'This phone missed an alert message from WX-SAT.',
+    )
+    const identity = { event: 1, office: 35, etn: 30 }
+    assert.equal(
+      lineOf(WeatherAlertStatus.listedAlert({ botID, identity })).text,
+      "WX-SAT lists an alert this phone didn't get: Tornado Warning. It may cover this place.",
+    )
+    // A radio with no name starts the sentence with a capital.
+    assert.equal(
+      status(WeatherAlertStatus.listedAlert({ botID, identity }), { source: 'the weather radio' }).text,
+      "The weather radio lists an alert this phone didn't get: Tornado Warning. It may cover this place.",
+    )
   })
 
   it('the Update caption names the warning, the county or the list', () => {
@@ -173,11 +191,20 @@ describe('Weather copy', () => {
   })
 
   it('missed messages and an old list ask for alerts', () => {
+    const botID = 0x041d
+    const since = F.eightOhTwo
+    const missed = (fields) => status(WeatherAlertStatus.missedSomething({ botID, ...fields }))
+    const caution = 'Since 8:02 PM, this phone missed something from WX-AUS. It could have been an alert.'
+    const none = 'No alerts here as of 8:02 PM'
+    const action = 'askForAlerts'
+    assert.deepEqual(missed({ since, showsNone: true, isWaiting: true }), { text: none, caption: null, action: null })
+    assert.deepEqual(missed({ since, showsNone: true }), { text: none, caption: caution, action })
+    assert.deepEqual(missed({ since }), { text: caution, caption: null, action })
+    assert.deepEqual(missed({}), { text: 'Some alerts may be missing', caption: null, action })
+    assert.equal(status(WeatherAlertStatus.lostAlert({ botID })).action, action)
     assert.equal(
-      status(WeatherAlertStatus.missedMessages({ botID: 0x041d }))?.text,
-      'This phone missed messages from WX-AUS. Some alerts may be missing.',
+      status(WeatherAlertStatus.listedAlert({ botID, identity: { event: 1, office: 35, etn: 30 } })).action, action,
     )
-    assert.equal(status(WeatherAlertStatus.missedMessages({ botID: 0x041d }))?.action, 'askForAlerts')
     assert.equal(
       status(WeatherAlertStatus.listOld({ asOf: F.eightOhTwo }))?.text,
       'Last alert list as of 8:02 PM.',

@@ -56,9 +56,9 @@ export function copy(app, page = null) {
     quietDuration: (minutes) => WeatherFormatting.quietDuration({ minutes }),
 
     // WeatherCopy, in the same voice.
-    alertStatus: (status, { source, place, areaName }) =>
+    alertStatus: (status, { source, place, areaName, tables = app?.tables }) =>
       WeatherCopy.alertStatus(status, {
-        source, botName: (botID) => app?.model?.botName?.(botID) ?? null, place, areaName, ...when,
+        source, botName: (botID) => app?.model?.botName?.(botID) ?? null, place, areaName, tables, ...when,
       }),
     alertQualifier: (item, placeName) => WeatherCopy.alertQualifier(item, { placeName, now }),
     alertLocation: (warning, place, tables) => WeatherCopy.alertLocation(warning, { place, tables }),

@@ -117,6 +117,15 @@ at the top of `src/meshwx/MeshWXMessage.js`; read it before touching a message.
 Everything around the message keeps Swift names: `WeatherStoredWarning` is
 `{ warning, receivedAt, updateCount, seq, issuedAt, source, beginsAt }`.
 
+`WeatherNumbering` (`src/weather/WeatherNumbering.js`) is which of a bot's packet numbers are missing
+and what its alert count says about them (spec §17.2, §17.8). The value is plain JSON under
+`WeatherBotState.numbering`, never null, with the Swift field names and its dates in milliseconds;
+the functions take it first and return a new one. `needsDigest` and `gapDetectedAt` are written from
+it for an older version that reads the saved state, and nothing reads them. The Swift properties
+`isWaiting(at:)`, `hasLostAlert(at:)`, `missedSince(at:)` and `cautionDueAt(at:)` of a bot's state are
+`WeatherBotState.isWaiting(state, { at })` and so on, and `raiseUnknown(state, { at })` returns the new
+state.
+
 `source` is the spec's number (0 unstated, 1 GOES, 2 internet, 3 mixed).
 
 A Packed text chunk (type 13, spec §8.1) decodes to a Text chunk's keys plus `table`, `asker` and
@@ -139,6 +148,11 @@ into a module. Swift `L10n.Weather.Weather.AreaMap.title` is key
 `.strings` file is authoritative, look it up). Call `t('weather.areaMap.title')`
 or `t('weather.alert.until', time)` from `src/l10n.js`; arguments fill `%@`,
 `%d`, `%1$@` in order. `t` throws on an unknown key under test.
+
+The iOS table no longer holds every key these screens use (`weather.alertsList.*`, `weather.about.*`,
+`weather.radioRow.*` and others), and `t` finds nothing for a key that is gone. Do not keep the
+tool's whole output while that is so: take over the keys a change needs, in all eleven languages,
+with the iOS text.
 
 A string the web needs and iOS does not have (Bluetooth pairing, "Connect a
 radio") goes in `web/strings/web.en.json` under a `web.` key.
@@ -201,13 +215,18 @@ goes through `RadioConnection`.
 Where the web client does something the iOS app does not, by decision:
 
 - **The bridge's replay.** A page load has the bot's debug bridge send its last 200 datagrams again,
-  while the saved state recognises the last 16 messages as copies. `BridgeFeedPosition`
+  while the saved state recognises the last 33 messages as copies. `BridgeFeedPosition`
   (`src/link/`, storage key `meshwx.bridge.position`) keeps the cursor and time of the last frame
   delivered, and `RemoteBotWeatherTransport` drops a replayed frame at or before both. With a state
   and no position, the time the bot was last heard less two minutes stands in for it. Connecting a
   radio or the recorded data forgets the position. The iOS bridge has no such rule.
-- **The missed-messages line has no time limit.** `WeatherAlertStatus.gapBot` counts a bot's missed
-  messages however long ago the bot was heard. On iOS they count while the bot was heard live in
-  the last three hours.
+- **The lines about something missed have no time limit.** `WeatherAlertStatus.gapBot` counts what was
+  missed from a bot however long ago the bot was heard. On iOS it counts while the bot was heard live
+  in the last three hours, or while the status rests on its list.
+- **Where the lines about something missed show.** `listedAlert`, `lostAlert` and `missedSomething` are
+  the status card of the alerts list (`WeatherAlertsListView`, `AlertStatusRow`: text, caption,
+  button), and the radio row at the foot of a place page is orange from the first second. The web has
+  no alerts row on Now, no Map title, no Tools card and no status on the radio's page.
+  `weather.radio.missedDetail` is in the string files and unused.
 - **The debug log.** What Swift writes to its logger (`WeatherNumberingLog`), `WeatherService` hands
   to its `log` option, which `src/app/main.js` sends to the console and the dev server.

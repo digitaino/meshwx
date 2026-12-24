@@ -16,6 +16,7 @@ import {
   WeatherTransportLink,
 } from '../weather/index.js'
 import {
+  WeatherAlertStatus,
   WeatherAreaGeometry,
   WeatherConditions,
   WeatherLocationSample,
@@ -208,8 +209,8 @@ export const WeatherScreenContext = Object.freeze({
       placeZoneUGC,
       sourceState,
       /**
-       * The state of the bot whose missed messages the alert status names, when that is not the
-       * source: what its Ask is built from.
+       * The state of the bot the alert status names, when that is not the source: what its Ask is
+       * built from.
        */
       gapState,
       needsGeometry,
@@ -351,11 +352,9 @@ export const WeatherScreenBuilder = Object.freeze({
     }
 
     context.sourceState = snapshot.source == null ? null : states[String(snapshot.source.botID)] ?? null
-    if (
-      snapshot.alertStatus.kind === 'missedMessages' &&
-      snapshot.alertStatus.botID !== snapshot.source?.botID
-    ) {
-      context.gapState = states[String(snapshot.alertStatus.botID)] ?? null
+    const namedBotID = WeatherAlertStatus.namedBotID(snapshot.alertStatus)
+    if (namedBotID != null && namedBotID !== snapshot.source?.botID) {
+      context.gapState = states[String(namedBotID)] ?? null
     }
 
     if (!isGeometryLoaded) {

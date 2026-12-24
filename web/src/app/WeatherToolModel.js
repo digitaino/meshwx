@@ -18,6 +18,7 @@ import {
 import {
   WeatherAlertMapPicture,
   WeatherAlertRequests,
+  WeatherAlertStatus,
   WeatherAreaSelection,
   WeatherAreaSelectionStore,
   WeatherAreaSweepCost,
@@ -212,12 +213,13 @@ export class WeatherPageScreen {
   }
 
   /**
-   * The bot "Ask for alerts" goes to: the bot whose missed messages the status names when that is
-   * not the page's source, else null for the source.
+   * The bot "Ask for alerts" goes to: the bot the status names when that is not the page's source,
+   * else null for the source.
    */
   alertsBotID({ for: status }) {
-    if (status.kind !== 'missedMessages' || status.botID === this.snapshot.source?.botID) return null
-    return this.context.gapState == null ? null : status.botID
+    const botID = WeatherAlertStatus.namedBotID(status)
+    if (botID == null || botID === this.snapshot.source?.botID) return null
+    return this.context.gapState == null ? null : botID
   }
 
   get missingWarnings() {
@@ -804,6 +806,7 @@ export class WeatherToolModel {
       this.scheduleRebuild()
     } else {
       this.holder?.cancel('tick')
+      this.holder?.cancel('caution')
     }
     this.changed()
   }
@@ -929,6 +932,7 @@ export class WeatherToolModel {
       const request = this.buildRequest({ pageID })
       const result = await this.builder.build(request)
       this.apply(result, { for: request, isSelected: pageID === this.selectedPageID })
+      if (pageID === this.selectedPageID) this.scheduleCaution(result.page.snapshot.cautionDueAt)
       this.buildNeighbours()
     } finally {
       this.isBuilding = false
@@ -937,6 +941,26 @@ export class WeatherToolModel {
         this.scheduleRebuild()
       }
     }
+  }
+
+  /**
+   * One rebuild at `dueAt`, when a loss stops being a packet that may only be late and its caution
+   * comes on screen. Null cancels the one waiting. No timer runs while the page is hidden: coming
+   * back rebuilds.
+   */
+  scheduleCaution(dueAt) {
+    if (dueAt == null || !this.isSceneActive || this.holder == null) {
+      this.holder?.cancel('caution')
+      return
+    }
+    this.holder.replace(
+      'caution',
+      this.after(Math.max(0, dueAt - this.clock()) / 1000, () => {
+        this.now = this.clock()
+        this.scheduleRebuild()
+        this.changed()
+      }),
+    )
   }
 
   /**
@@ -1553,8 +1577,8 @@ export class WeatherToolModel {
    * @param queued part of an Update run. The one-at-a-time rule is for buttons a user taps; a
    *   planned run keeps its own five-second spacing and would otherwise refuse every step after
    *   the first while the first is still on the air.
-   * @param to a bot id when the request goes to another bot than the page's source: the bot whose
-   *   missed messages the alert status names.
+   * @param to a bot id when the request goes to another bot than the page's source: the bot the
+   *   alert status names.
    */
   async send(request, { queued = false, to = null } = {}) {
     const service = this.host.weatherService
@@ -1790,23 +1814,30 @@ export class WeatherToolModel {
 
   /**
    * "Ask for alerts" for the status the card shows, chosen from the state of the bot it is about:
-   * the source's, or, for missed messages that are another bot's, that bot's (`context.gapState`),
-   * which is also the bot the ask goes to (`WeatherPageScreen.alertsBotID`).
+   * the source's, or, when the status names another bot, that bot's (`context.gapState`), which is
+   * also the bot the ask goes to (`WeatherPageScreen.alertsBotID`).
    *
    * Every one of these takes the page's own context: a `>w <county>` for the county the *page*
    * is in, never for the county of whatever page the pager last built.
    */
   alertsRequest({ for: status, in: context }) {
     const state = context.gapState ?? context.sourceState
-    if (status.kind !== 'missedMessages' || state == null) return WeatherRequest.digest
-    return WeatherAlertRequests.missedMessages({
+    if (state == null) return WeatherRequest.digest
+    const asked = {
       source: state,
-      placeCountyUGC: context.placeCounty?.ugc ?? null,
       placeOffice: context.placeOffice,
       notAvailable: this.notAvailable({ inListOf: state }),
       tables: this.tables,
       now: this.now,
-    })
+    }
+    switch (status.kind) {
+      case 'listedAlert':
+        return WeatherAlertRequests.listedAlert({ ...asked, identity: status.identity })
+      case 'missedSomething':
+        return WeatherAlertRequests.missedMessages({ ...asked, placeCountyUGC: context.placeCounty?.ugc ?? null })
+      default:
+        return WeatherRequest.digest
+    }
   }
 
   /**

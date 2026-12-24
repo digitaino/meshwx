@@ -30,6 +30,7 @@ import {
   UnloadedGeometry,
   warning,
   WeatherPhoneFixture as P,
+  raiseUnknown,
 } from './helpers/screen-fixture.js'
 
 const tables = await loadTables()
@@ -242,7 +243,7 @@ function missedMessages(source, { county, office = 'EWX' }) {
 
 test('missed messages ask for the list, one missing warning, or the county under an upgrade', () => {
   const gap = botState({ botID: P.botID })
-  gap.needsDigest = true
+  raiseUnknown(gap)
   assert.deepEqual(missedMessages(gap, { county: 'TXC453' }), WeatherRequest.digest)
 
   const one = { ...gap, missingFromDigest: [svw42] }
@@ -270,6 +271,20 @@ test('missed messages ask for the list, one missing warning, or the county under
     cancelledAt: P.now,
   }
   assert.deepEqual(missedMessages(unplacedUpgrade, { county: null }), WeatherRequest.activeWarnings)
+})
+
+test('a named alert is asked for by its identity, or the next one, or the list', () => {
+  const source = listing([[svw42, 30], [svw43, 30]])
+  const ask = (identity, { notAvailable = [], from = source } = {}) => WeatherAlertRequests.listedAlert({
+    identity, source: from, placeOffice: 'EWX', notAvailable, tables, now: P.now,
+  })
+  assert.deepEqual(ask(svw42), WeatherRequest.warning({ identity: 'SV.W.EWX.42' }))
+  assert.deepEqual(ask(svw42, { notAvailable: [svw42] }), WeatherRequest.warning({ identity: 'SV.W.EWX.43' }))
+  assert.deepEqual(ask(svw42, { notAvailable: [svw42, svw43] }), WeatherRequest.digest)
+  const unspellable = { event: 250, office: 35, etn: 1 }
+  assert.deepEqual(ask(unspellable), WeatherRequest.warning({ identity: 'SV.W.EWX.42' }))
+  assert.deepEqual(ask(unspellable, { from: listing([[unspellable, 30]]) }), WeatherRequest.activeWarnings)
+  assert.deepEqual(ask(unspellable, { from: listing([]) }), WeatherRequest.digest)
 })
 
 test('missing warnings are asked for one per tap, the most important first', () => {
@@ -338,17 +353,17 @@ test('a listed warning stops counting as missing once its bot is heard after its
 test('with one listed warning ended the button asks for the other, with all ended for the list', () => {
   const one = listing([[svw42, -5], [svw43, 30]])
   assert.deepEqual(missedMessages(one, { county: 'TXC453' }), WeatherRequest.warning({ identity: 'SV.W.EWX.43' }))
-  const none = { ...listing([[svw42, -5], [svw43, -1]]), needsDigest: true }
+  const none = raiseUnknown(listing([[svw42, -5], [svw43, -1]]))
   assert.deepEqual(missedMessages(none, { county: 'TXC453' }), WeatherRequest.digest)
 })
 
 test('the missed-messages line names the bot with the gap, the page\'s own first', () => {
-  const bot = (botID, fields = {}) => botState({ botID, needsDigest: true, ...fields })
+  const bot = (botID, fields = {}) => raiseUnknown(botState({ botID, ...fields }))
   const states = {
     1: bot(1, { lastLiveHeardAt: P.now - 60_000 }),
     2: bot(2, { lastLiveHeardAt: P.now - 1000 }),
     3: bot(3),
-    4: bot(4, { needsDigest: false, lastLiveHeardAt: P.now }),
+    4: botState({ botID: 4, lastLiveHeardAt: P.now }),
   }
   const gapBot = (among, sourceBotID) => WeatherAlertStatus.gapBot({ among, states, sourceBotID, at: P.now })
   assert.equal(gapBot([1, 2, 3, 4], 1), 1)

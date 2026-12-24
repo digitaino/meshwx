@@ -25,6 +25,7 @@ import {
   loadTables,
   observation,
   WeatherPhoneFixture as P,
+  raiseUnknown,
 } from './helpers/screen-fixture.js'
 
 const tables = await loadTables()
@@ -143,7 +144,7 @@ test('a gap asks for a list however fresh the held one is', () => {
   // A gap says what was missed came *after* whatever was received, so the five-minute rule never
   // holds the request back (§3.1 R-3).
   const state = withDigest(P.state(), { builtMinutesAgo: 20, receivedAt: P.now - 30 * 1000 })
-  state.needsDigest = true
+  raiseUnknown(state)
   const built = plan(state)
   assert.deepEqual(built.steps.map((step) => step.request), [WeatherRequest.digest])
   assert.deepEqual(built.justReceived, [])

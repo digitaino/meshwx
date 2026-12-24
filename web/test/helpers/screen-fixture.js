@@ -6,6 +6,7 @@
 // screen test fails for a screen rule and for nothing else.
 
 import { MeshWXGeometry, MeshWXSky, MeshWXTables } from '../../src/meshwx/index.js'
+import { WeatherBotState, WeatherNumbering } from '../../src/weather/index.js'
 import { nodeBundleLoader } from '../../src/meshwx/nodeLoader.js'
 import { WeatherAreaGeometry } from '../../src/screen/index.js'
 import { WeatherPlaceAreas } from '../../src/screen/WeatherCoverage.js'
@@ -220,6 +221,7 @@ export function botState({ botID, ...rest }) {
     lastLiveHeardAt: null,
     needsDigest: false,
     gapDetectedAt: null,
+    numbering: WeatherNumbering.make(),
     warnings: {},
     pendingUpgrades: {},
     recentCancels: {},
@@ -235,6 +237,14 @@ export function botState({ botID, ...rest }) {
     areaSweeps: [],
     ...rest,
   }
+}
+
+/**
+ * Something of unknown kind missed before the next packet, as a restart or a flag saved by an
+ * older version leaves it. Changes `state` in place, as the fixtures do.
+ */
+export function raiseUnknown(state, { at = null } = {}) {
+  return Object.assign(state, WeatherBotState.raiseUnknown(state, { at }))
 }
 
 export function identity({ event, office = 35, etn }) {

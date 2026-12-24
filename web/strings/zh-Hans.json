@@ -48,7 +48,9 @@
  "weather.alertStatus.feedNone": "%@ 未从气象局收到任何数据。新的预警可能无法送达。",
  "weather.alertStatus.feedQuiet": "%1$@ 已有 %2$@ 未收到其所属气象局预报办公室的任何内容。在天气平静的夜晚这很正常，但也可能是其数据源中断了。",
  "weather.alertStatus.radioOffline": "你的电台未连接。最新预警列表截至 %@。",
- "weather.alertStatus.missedMessages": "此手机漏收了来自 %@ 的消息。可能缺少部分预警。",
+ "weather.alertStatus.missedMessages": "自 %1$@ 起，此手机漏收了来自 %2$@ 的内容。那可能是一条预警。",
+ "weather.alertStatus.listedAlert": "%1$@ 列出了一条此手机未收到的预警：%2$@。它可能覆盖此地。",
+ "weather.alertStatus.lostAlert": "此手机漏收了一条来自 %@ 的预警消息。",
  "weather.alertStatus.listOld": "最新预警列表截至 %@。",
  "weather.alertStatus.locationOld": "你的位置是 %@获取的。",
  "weather.alertStatus.coverageUnknown": "%@ 尚未发送站点报告，因此其覆盖区域未知。该报告大约每小时发送一次。",
@@ -547,5 +549,8 @@
  "weather.radar.loop.frame": "%1$@ · 第 %2$lld 张，共 %3$lld 张",
  "weather.radar.loop.missing": "这一小时缺少部分图。",
  "weather.radar.loop.request.title": "雷达，最近一小时",
- "weather.radar.cached.frames": "%lld 张图"
+ "weather.radar.cached.frames": "%lld 张图",
+ "weather.alertsLine.none": "截至 %@，此处没有预警",
+ "weather.radio.mayMiss": "可能缺少部分预警",
+ "weather.radio.missedDetail": "也可能是观测值或雷达图。完整的预警列表会给出答案。列表每 3 小时发送一次，你也可以现在请求。"
 }

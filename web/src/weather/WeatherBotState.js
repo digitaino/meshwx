@@ -16,6 +16,7 @@ import {
   MeshWXWarningIdentity,
   MeshWXWire
 } from '../meshwx/index.js'
+import { WeatherNumbering } from './WeatherNumbering.js'
 
 /** `MeshWXDataSource.unstated`: not a fourth kind of source, and never a claim on screen. */
 export const UNSTATED_SOURCE = MeshWXDataSource.unstated
@@ -534,17 +535,14 @@ export const WeatherBotState = {
        * so a bot that went silent hours ago would otherwise look current.
        */
       lastLiveHeardAt: null,
+      /** Which of the bot's numbers are missing, and what its alert count says (`WeatherNumbering`). */
+      numbering: WeatherNumbering.make(),
       /**
-       * Set on a `seq` gap, a restart or an out-of-order message: the cue that `>d` would help and
-       * that "no alerts" cannot be claimed. Cleared by a digest built more than two minutes after
-       * the gap was noticed, or by the live answer to this phone's own request for a list sent
-       * after it (`WeatherListAsks`); never by a digest that may have been cut (spec §17.2).
+       * Whether `numbering` holds a doubt. Written after every applied message and on load, for an
+       * app version that reads this file without `numbering`: no rule and no screen here reads it.
        */
       needsDigest: false,
-      /**
-       * Phone time the newest outstanding gap was noticed, so a digest nobody here asked for that
-       * was built before it (delivered late, or drained from the radio's queue) does not clear it.
-       */
+      /** When the newest doubt in `numbering` was noticed, or null. Written as `needsDigest` is. */
       gapDetectedAt: null,
       warnings: {},
       /** Upgraded warnings whose replacement has not been received. */
@@ -622,8 +620,6 @@ export const WeatherBotState = {
     }
     state.lastHeardAt = json.lastHeardAt ?? null
     state.lastLiveHeardAt = json.lastLiveHeardAt ?? null
-    state.needsDigest = json.needsDigest ?? false
-    state.gapDetectedAt = json.gapDetectedAt ?? null
     state.warnings = mapValues(json.warnings ?? {}, WeatherStoredWarning.decode)
     state.pendingUpgrades = { ...(json.pendingUpgrades ?? {}) }
     state.recentCancels = { ...(json.recentCancels ?? {}) }
@@ -663,7 +659,81 @@ export const WeatherBotState = {
     state.radarTiles = (json.radarTiles ?? [])
       .map(WeatherStoredRadarTile.decode)
       .filter(WeatherStoredRadarTile.isKept)
-    return state
+    // A file without a numbering, or with one that cannot be read or does not fit `lastSeq`: what
+    // was missing is not known, only that something was, and only a list settles that.
+    const numbering = WeatherNumbering.decode(json.numbering, { lastSeq: state.lastSeq })
+    state.numbering = numbering ?? WeatherNumbering.make({ position: state.lastSeq })
+    if (numbering == null && json.needsDigest === true) {
+      return WeatherBotState.raiseUnknown(state, { at: json.gapDetectedAt ?? null })
+    }
+    return WeatherBotState.withMirrors(state)
+  },
+
+  // MARK: - What is missing (spec §17.2, §17.8)
+
+  /** The state with `needsDigest` and `gapDetectedAt` as its numbering has them. */
+  withMirrors(state) {
+    return {
+      ...state,
+      needsDigest: WeatherNumbering.hasDoubt(state.numbering),
+      gapDetectedAt: WeatherNumbering.newestNoticedAt(state.numbering)
+    }
+  },
+
+  /** The state with something of unknown kind missed before the next packet. `at` may be null. */
+  raiseUnknown(state, { at }) {
+    return WeatherBotState.withMirrors({
+      ...state, numbering: WeatherNumbering.raisingUnknown(state.numbering, { at })
+    })
+  },
+
+  /**
+   * Whether everything in doubt was noticed so recently that it may be a packet that is only
+   * late. An `unknown` never waits, since nothing that arrives late can settle it, and neither does
+   * the stored `lost`: a newer loss joining it moves its time on.
+   */
+  isWaiting(state, { at }) {
+    const { numbering } = state
+    const doubts = [...WeatherNumbering.openNumbers(numbering), ...WeatherNumbering.lostFacts(numbering)]
+    return doubts.length > 0
+      && numbering.unknown == null
+      && numbering.lost == null
+      && Object.keys(state.pendingUpgrades ?? {}).length === 0
+      && WeatherBotState.missingWarnings(state, { at }).length === 0
+      && doubts.every((one) => isWithinDelay(one.noticedAt, at))
+  },
+
+  /** Whether the count shows an alert packet was lost, and it is no longer only late. */
+  hasLostAlert(state, { at }) {
+    const facts = WeatherNumbering.lostFacts(state.numbering)
+    if (facts.length === 0) return false
+    return WeatherNumbering.openNumbers(state.numbering).length === 0
+      || facts.some((one) => !isWithinDelay(one.noticedAt, at))
+  },
+
+  /**
+   * When the held list was built, when everything missing surely went out after it; else null.
+   * "Since 8:02 PM, this phone missed something" is said of no other time.
+   */
+  missedSince(state, { at }) {
+    const { numbering } = state
+    const { listPosition } = numbering
+    if (state.digest == null || listPosition == null || numbering.unknown != null) return null
+    if (Object.keys(state.pendingUpgrades ?? {}).length > 0) return null
+    if (WeatherBotState.missingWarnings(state, { at }).length > 0) return null
+    const open = WeatherNumbering.openNumbers(numbering)
+    if (open.length === 0 || open.some((one) => one.position <= listPosition)) return null
+    if (WeatherNumbering.lostFacts(numbering).some((one) => one.before <= listPosition)) return null
+    return WeatherStoredDigest.builtAt(state.digest)
+  },
+
+  /** The next time after `at` that something in doubt stops being only late, or null. */
+  cautionDueAt(state, { at }) {
+    const due = [...WeatherNumbering.openNumbers(state.numbering), ...WeatherNumbering.lostFacts(state.numbering)]
+      .filter((one) => one.noticedAt != null)
+      .map((one) => one.noticedAt + WeatherNumbering.cautionDelay * 1000)
+      .filter((date) => date > at)
+    return due.length === 0 ? null : Math.min(...due)
   },
 
   /**
@@ -722,6 +792,10 @@ export const WeatherBotState = {
     const minutes = Object.values(state.observations).map((stored) => stored.timestampMinutes)
     return minutes.length === 0 ? null : Math.max(...minutes)
   }
+}
+
+function isWithinDelay(noticedAt, at) {
+  return noticedAt != null && at >= noticedAt && at - noticedAt < WeatherNumbering.cautionDelay * 1000
 }
 
 function mapValues(object, transform) {

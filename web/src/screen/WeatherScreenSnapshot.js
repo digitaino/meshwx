@@ -3,6 +3,7 @@
 import { MeshWXTables } from '../meshwx/index.js'
 import {
   WeatherBot,
+  WeatherBotState,
   WeatherRequest,
   WeatherService,
   WeatherStoredDigest,
@@ -130,7 +131,7 @@ export const WeatherScreenBanner = Object.freeze({
  * A snapshot is
  * `{ page, place, banner, source, knownBotIDs, coverage, alerts, alertStatus, readings,
  * primaryStation, forecast, radar, radarTiles, otherPlaces, texts, heard, cache, requestBlock,
- * sourceQuietSince, now }`.
+ * sourceQuietSince, cautionDueAt, now }`.
  */
 export const WeatherScreenSnapshot = Object.freeze({
   Banner: WeatherScreenBanner,
@@ -327,6 +328,11 @@ export const WeatherScreenSnapshot = Object.freeze({
         source?.lastLiveHeardAt != null && (now - source.lastLiveHeardAt) / 1000 > WeatherScreenSnapshot.quietAfter
           ? source.lastLiveHeardAt
           : null,
+      // When the next caution held back as "only late" falls due: the page is built again then.
+      cautionDueAt: Object.values(inputs.states).reduce((earliest, state) => {
+        const due = WeatherBotState.cautionDueAt(state, { at: now })
+        return due != null && (earliest == null || due < earliest) ? due : earliest
+      }, null),
       now,
     }
   },
@@ -612,9 +618,9 @@ function makeScreenPlan({
   const isJustReceived = (receivedAt) =>
     receivedAt != null && (now - receivedAt) / 1000 < WeatherService.recentAnswerWindow
 
-  // Alerts. A gap, a warning the list named that still counts as missing, or an upgrade whose
-  // replacement never came is outstanding whatever the list's age, and the five-minute rule never
-  // holds it back: what was received did not settle it (§3.1 R-3).
+  // Alerts. A doubt in the numbering, a warning the list named that still counts as missing, or an
+  // upgrade whose replacement never came is outstanding whatever the list's age, and the five-minute
+  // rule never holds it back: what was received did not settle it (§3.1 R-3).
   const outstanding = sourceState != null && WeatherAlertStatus.hasMissedMessages(sourceState, { at: now })
   if (sourceState != null && outstanding) {
     step(

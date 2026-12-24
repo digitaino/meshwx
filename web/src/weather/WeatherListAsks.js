@@ -9,7 +9,7 @@ import { WeatherStateReducer } from './WeatherStateReducer.js'
  *
  * The bot builds its answer after it receives the request, so everything noticed missing before
  * the send went out before that list was built. That rests on the order of events, so the event
- * itself is recorded: `gapDetectedAt` keeps only the newest gap, and either clock can be set back.
+ * itself is recorded: either clock can be set back, so two times do not show it.
  *
  * An ask is `{ id, botID, sentAt, lastSentAt, isOnAir, gapSinceSend }`:
  *

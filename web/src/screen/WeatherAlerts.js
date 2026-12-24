@@ -8,7 +8,14 @@ import {
   MeshWXTornadoTag,
   MeshWXWarningIdentity,
 } from '../meshwx/index.js'
-import { WeatherBotState, WeatherStateReducer, WeatherStoredDigest, WeatherStoredWarning } from '../weather/index.js'
+import {
+  WeatherBotState,
+  WeatherNumbering,
+  WeatherStateReducer,
+  WeatherStoredDigest,
+  WeatherStoredWarning,
+} from '../weather/index.js'
+import { WeatherAlertRequests } from './WeatherAlertRequests.js'
 import { WeatherGeo } from './WeatherGeo.js'
 import { WeatherCoverage, WeatherCoverageVerdict } from './WeatherCoverage.js'
 import { WeatherPlaceKind } from './WeatherPlace.js'
@@ -433,12 +440,27 @@ export const WeatherAlertStatus = Object.freeze({
     return { kind: 'radioOffline', listAsOf }
   },
   /**
-   * A bot covering the place missed messages: a gap, a warning its list named that never arrived,
-   * or an upgrade whose replacement never came. `botID` is that bot, which the line names and its
-   * Ask asks: the page's source when it is one of them.
+   * A bot covering the place lists a warning that no bot's state holds. `botID` is the bot the line
+   * names and its Ask asks, here and in the two cases below: the page's source when it is one of
+   * them.
    */
-  missedMessages({ botID }) {
-    return { kind: 'missedMessages', botID }
+  listedAlert({ botID, identity }) {
+    return { kind: 'listedAlert', botID, identity }
+  },
+  /** A covering bot's own count shows that a Warning or a Cancel was lost. */
+  lostAlert({ botID }) {
+    return { kind: 'lostAlert', botID }
+  },
+  /**
+   * A covering bot sent something this phone missed, and nobody knows what it was.
+   *
+   * - `since`: the time of that bot's list, when everything missing surely went out after it.
+   * - `showsNone`: "No alerts here as of `since`" is true and stands above the caution.
+   * - `isWaiting`: the loss may still be a packet that is only late, so the caution is held back.
+   *   Only with `showsNone`.
+   */
+  missedSomething({ botID, since = null, showsNone = false, isWaiting = false }) {
+    return { kind: 'missedSomething', botID, since, showsNone, isWaiting }
   },
   listOld({ asOf }) {
     return { kind: 'listOld', asOf }
@@ -508,12 +530,47 @@ export const WeatherAlertStatus = Object.freeze({
     const builtAt = WeatherStoredDigest.builtAt(digest)
     if (feed.kind === 'neverReceived') return WeatherAlertStatus.feedNeverReceived
     if (!isRadioConnected) return WeatherAlertStatus.radioOffline({ listAsOf: builtAt })
-    const gapBotID = WeatherAlertStatus.gapBot({ among: relevantIDs, states, sourceBotID, at: now })
-    if (gapBotID != null) return WeatherAlertStatus.missedMessages({ botID: gapBotID })
-    const listedBeforeSession = sessionStartedAt == null ? true : digest.receivedAt < sessionStartedAt
-    if ((now - builtAt) / 1000 > WeatherAlertStatus.listFreshFor || listedBeforeSession) {
-      return WeatherAlertStatus.listOld({ asOf: builtAt })
+
+    const gapBot = (where) => WeatherAlertStatus.gapBot({ among: relevantIDs, states, sourceBotID, at: now, where })
+    const held = WeatherAlertStatus.heldIdentities(states, { at: now })
+    const listedOf = (state) => WeatherAlertStatus.missingIdentity(state, { held, tables, at: now })
+    const listing = gapBot((state) => listedOf(state) != null)
+    if (listing != null) {
+      return WeatherAlertStatus.listedAlert({ botID: listing, identity: listedOf(states[String(listing)]) })
     }
+    const losing = gapBot((state) => WeatherBotState.hasLostAlert(state, { at: now }))
+    if (losing != null) return WeatherAlertStatus.lostAlert({ botID: losing })
+    const isOld = (stored) =>
+      (now - WeatherStoredDigest.builtAt(stored)) / 1000 > WeatherAlertStatus.listFreshFor ||
+      sessionStartedAt == null ||
+      stored.receivedAt < sessionStartedAt
+    if (isOld(digest)) return WeatherAlertStatus.listOld({ asOf: builtAt })
+
+    const base = WeatherAlertStatus.withNothingMissed({
+      place, coverage, verdict, items, feed, builtAt,
+    })
+    // A loss that is no longer only late comes before one that may be, whichever bot is the source.
+    const hasMissed = (state) => WeatherAlertStatus.hasMissedMessages(state, { at: now })
+    const missing =
+      gapBot((state) => hasMissed(state) && !WeatherBotState.isWaiting(state, { at: now })) ?? gapBot(hasMissed)
+    if (missing == null) return base
+    const state = states[String(missing)]
+    const isCalm =
+      base.kind === 'clear' || base.kind === 'noneHere' ||
+      (base.kind === 'rowsSpeak' && !items.some(mayCoverThePlace))
+    const since = WeatherBotState.missedSince(state, { at: now })
+    const showsNone = isCalm && since != null && !isOld(state.digest)
+    if (WeatherBotState.isWaiting(state, { at: now })) {
+      // The caution is held back only where what stands in its place is true: a status that claims
+      // nothing, or the dated line.
+      if (!isCalm) return base
+      if (showsNone) return WeatherAlertStatus.missedSomething({ botID: missing, since, showsNone, isWaiting: true })
+    }
+    return WeatherAlertStatus.missedSomething({ botID: missing, since, showsNone })
+  },
+
+  /** The status while nothing is missing and the list is fresh. */
+  withNothingMissed({ place, coverage, verdict, items, feed, builtAt }) {
     if (place.kind === WeatherPlaceKind.lastKnown && place.locatedAt != null) {
       return WeatherAlertStatus.locationOld({ since: place.locatedAt })
     }
@@ -533,29 +590,69 @@ export const WeatherAlertStatus = Object.freeze({
     return WeatherAlertStatus.clear({ asOf: builtAt })
   },
 
+  /** The bot a status is about when it names one, else null. */
+  namedBotID(status) {
+    switch (status.kind) {
+      case 'listedAlert':
+      case 'lostAlert':
+      case 'missedSomething':
+        return status.botID
+      default:
+        return null
+    }
+  },
+
+  /** The identity keys of the warnings any bot's state holds unexpired at `at`, as a `Set`. */
+  heldIdentities(states, { at }) {
+    const held = new Set()
+    for (const state of Object.values(states)) {
+      for (const stored of Object.values(state?.warnings ?? {})) {
+        if (WeatherStoredWarning.isExpired(stored, { at })) continue
+        held.add(MeshWXWarningIdentity.key(WeatherStoredWarning.identity(stored)))
+      }
+    }
+    return held
+  },
+
   /**
-   * Whether a bot's state has something outstanding at `at`: a gap, a warning its list named that
-   * still counts as missing, or an upgrade whose replacement never came.
+   * The most important warning this bot's list names that never arrived from any bot, or null.
+   * One that another bot delivered is left out: "this phone didn't get it" would be false.
+   */
+  missingIdentity(state, { held, tables, at }) {
+    return WeatherBotState.missingWarnings(state, { at })
+      .filter((identity) => !held.has(MeshWXWarningIdentity.key(identity)))
+      .reduce((first, one) => (
+        first == null || WeatherAlertRequests.isAskedBefore(one, first, { placeOffice: null, tables }) ? one : first
+      ), null)
+  },
+
+  /**
+   * Whether a bot's state has something outstanding at `at`: a doubt in its numbering, a warning
+   * its list named that still counts as missing, or an upgrade whose replacement never came.
    */
   hasMissedMessages(state, { at }) {
     return (
-      state.needsDigest === true ||
+      WeatherNumbering.hasDoubt(state.numbering) ||
       WeatherBotState.missingWarnings(state, { at }).length > 0 ||
       Object.keys(state.pendingUpgrades ?? {}).length > 0
     )
   },
 
   /**
-   * The bot whose missed messages the line is about: among `among`, the source when it has
-   * something outstanding, else the one heard live most recently, else null.
+   * The bot the line is about: among `among` and those `where` is true of, the source, else the one
+   * heard live most recently, else null. `where` takes a state; by default it is true of one with
+   * something outstanding.
    *
    * Deviation: Swift counts a bot's gap only while the bot was heard live in the last three hours.
    * Here it counts however long ago that was (docs/PORTING.md §10).
    */
-  gapBot({ among, states, sourceBotID = null, at }) {
+  gapBot({
+    among, states, sourceBotID = null, at,
+    where = (state) => WeatherAlertStatus.hasMissedMessages(state, { at }),
+  }) {
     const gapped = among.filter((botID) => {
       const state = states[String(botID)]
-      return state != null && WeatherAlertStatus.hasMissedMessages(state, { at })
+      return state != null && where(state)
     })
     if (sourceBotID != null && gapped.includes(sourceBotID)) return sourceBotID
     const heard = (botID) => states[String(botID)].lastLiveHeardAt ?? 0
@@ -581,3 +678,8 @@ export const WeatherAlertStatus = Object.freeze({
     return true
   },
 })
+
+/** Whether an alert in force is here, or cannot be said not to be. */
+function mayCoverThePlace(item) {
+  return item.kind.kind !== 'expiredRecently' && ['here', 'checking', 'unplaced'].includes(item.placement.kind)
+}

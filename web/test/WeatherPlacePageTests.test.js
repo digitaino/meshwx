@@ -34,6 +34,7 @@ import {
   observation,
   warning,
   WeatherPhoneFixture as P,
+  raiseUnknown,
 } from './helpers/screen-fixture.js'
 
 const tables = await loadTables()
@@ -357,7 +358,7 @@ test('an old list, a missed message and no list at all are all orange', () => {
   assert.ok(WeatherRadioRow.needsAttention(WeatherRadioRow.make({ source: source(), state: null, now })))
 
   const gap = radioState(20)
-  gap.needsDigest = true
+  raiseUnknown(gap)
   const row = WeatherRadioRow.make({ source: source(), state: gap, now })
   assert.ok(row.missedMessages)
   assert.equal(row.listIsOld, false)

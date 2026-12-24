@@ -86,9 +86,12 @@ export function cancel({ seq, identity = svw42, reason = 1, bot: from = botID } 
   }
 }
 
-/** `entries` is `[[identity, expiresRelativeMinutes], …]`. */
+/**
+ * `entries` is `[[identity, expiresRelativeMinutes], …]`. `alertsSent` is the alert count (spec §5);
+ * the key is absent without one, as the decoder leaves it.
+ */
 export function digest({
-  seq, nowMinutes = t0Minutes, feedHealth = 7, entries = [], source = 0, bot: from = botID
+  seq, nowMinutes = t0Minutes, feedHealth = 7, entries = [], source = 0, bot: from = botID, alertsSent = null
 } = {}) {
   return {
     ...header({ seq, type: 3, name: 'digest', flags: sourceBits(source), bot: from }),
@@ -101,17 +104,19 @@ export function digest({
       expires_rel: relative,
       expires_min: nowMinutes + relative
     })),
-    source
+    source,
+    ...(alertsSent == null ? {} : { alerts_sent: alertsSent })
   }
 }
 
 /**
  * `ages` puts the batch into the revision 5 form (spec §6.1): flags nibble bit 0 and one age
  * per station, in minutes behind `ts_min`. All or nothing, so it must name every station in the
- * batch or none of them. `stations` is `[[index, tempF], …]`.
+ * batch or none of them. `stations` is `[[index, tempF], …]`. `alertsSent` is the alert count.
  */
 export function observations({
-  seq, timestampMinutes = t0Minutes, stations = [], ages = null, source = 0, bot: from = botID
+  seq, timestampMinutes = t0Minutes, stations = [], ages = null, source = 0, bot: from = botID,
+  alertsSent = null
 } = {}) {
   return {
     ...header({
@@ -133,7 +138,8 @@ export function observations({
       feels_delta_f: 0,
       age_min: ages == null ? null : ages[position]
     })),
-    source
+    source,
+    ...(alertsSent == null ? {} : { alerts_sent: alertsSent })
   }
 }
 
@@ -157,6 +163,14 @@ export function forecast({
     ],
     source
   }
+}
+
+/**
+ * A chunk of a Packed text reply (spec §8.1). `text` null is one written with a table this client
+ * does not hold: its header is still read.
+ */
+export function packedText({ table = 1, asker = 0, ask = 0, ...chunk }) {
+  return { ...text(chunk), type: 13, name: 'packed_text', table, asker, ask }
 }
 
 /**

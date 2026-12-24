@@ -48,7 +48,9 @@
  "weather.alertStatus.feedNone": "%@ hasn't received anything from the Weather Service. New alerts may not reach you.",
  "weather.alertStatus.feedQuiet": "%1$@ hasn't had anything from its home Weather Service office for %2$@. That's normal on a quiet night, but its feed could also be down.",
  "weather.alertStatus.radioOffline": "Your radio isn't connected. Last alert list as of %@.",
- "weather.alertStatus.missedMessages": "This phone missed messages from %@. Some alerts may be missing.",
+ "weather.alertStatus.missedMessages": "Since %1$@, this phone missed something from %2$@. It could have been an alert.",
+ "weather.alertStatus.listedAlert": "%1$@ lists an alert this phone didn't get: %2$@. It may cover this place.",
+ "weather.alertStatus.lostAlert": "This phone missed an alert message from %@.",
  "weather.alertStatus.listOld": "Last alert list as of %@.",
  "weather.alertStatus.locationOld": "Your location is %@.",
  "weather.alertStatus.coverageUnknown": "%@ hasn't sent its station report yet, so the area it covers isn't known. It comes about every hour.",
@@ -547,5 +549,8 @@
  "weather.radar.loop.frame": "%1$@ · %2$lld of %3$lld",
  "weather.radar.loop.missing": "Some pictures from this hour are missing.",
  "weather.radar.loop.request.title": "Radar, last hour",
- "weather.radar.cached.frames": "%lld pictures"
+ "weather.radar.cached.frames": "%lld pictures",
+ "weather.alertsLine.none": "No alerts here as of %@",
+ "weather.radio.mayMiss": "Some alerts may be missing",
+ "weather.radio.missedDetail": "It could also have been a reading or a radar picture. The full alert list will tell. It comes every 3 hours, or ask for it now."
 }

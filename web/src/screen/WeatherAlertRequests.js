@@ -26,14 +26,15 @@ function keySet(identities) {
  */
 export const WeatherAlertRequests = Object.freeze({
   /**
-   * "Ask for alerts" under a missed-messages status line.
+   * "Ask for alerts" under the line about something this phone missed.
    *
    * - An upgrade whose replacement never came: `>w <county>` for the place's county; with no
    *   place, the county the upgraded warning covered; else `>w`. Upgrades are storm-based
    *   warnings, and those carry county codes.
    * - Warnings the list named that never arrived: one of them by identity, per tap
    *   (`missingWarnings`).
-   * - A gap with nothing known to be missing: `>d`, the list that says what is active.
+   * - A doubt in the numbering with nothing known to be missing: `>d`, the list that says what is
+   *   active.
    */
   missedMessages({ source, placeCountyUGC, placeOffice, notAvailable = [], tables, now }) {
     if (Object.keys(source.pendingUpgrades ?? {}).length > 0) {
@@ -43,6 +44,20 @@ export const WeatherAlertRequests = Object.freeze({
       const area = areas.find((one) => one.isCounty) ?? areas[0]
       if (area?.ugc != null) return WeatherRequest.warningsTouching({ ugc: area.ugc })
       return WeatherRequest.activeWarnings
+    }
+    return (
+      WeatherAlertRequests.missingWarnings({ source, placeOffice, notAvailable, tables, now }) ?? WeatherRequest.digest
+    )
+  },
+
+  /**
+   * "Ask" under the line that names one listed alert: that alert, while the bundle can spell it and
+   * the bot has not said it lacks it, else the next one missing, else `>d`.
+   */
+  listedAlert({ identity, source, placeOffice, notAvailable = [], tables, now }) {
+    const text = WeatherAlertRequests.identityString(identity, { tables })
+    if (text != null && !keySet(notAvailable).has(MeshWXWarningIdentity.key(identity))) {
+      return WeatherRequest.warning({ identity: text })
     }
     return (
       WeatherAlertRequests.missingWarnings({ source, placeOffice, notAvailable, tables, now }) ?? WeatherRequest.digest

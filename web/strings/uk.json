@@ -48,7 +48,9 @@
  "weather.alertStatus.feedNone": "%@ нічого не отримав від метеослужби. Нові попередження можуть до вас не дійти.",
  "weather.alertStatus.feedQuiet": "%1$@ уже %2$@ нічого не отримував від свого бюро метеослужби. Тихої ночі це нормально, але потік даних також може не працювати.",
  "weather.alertStatus.radioOffline": "Ваша рація не підключена. Останній список попереджень — станом на %@.",
- "weather.alertStatus.missedMessages": "Цей телефон пропустив повідомлення від %@. Деякі попередження можуть бути відсутні.",
+ "weather.alertStatus.missedMessages": "З %1$@ цей телефон пропустив щось від %2$@. Це могло бути попередження.",
+ "weather.alertStatus.listedAlert": "%1$@ повідомляє у списку про попередження, якого цей телефон не отримав: %2$@. Можливо, воно стосується цього місця.",
+ "weather.alertStatus.lostAlert": "Цей телефон пропустив повідомлення від %@ про попередження.",
  "weather.alertStatus.listOld": "Останній список попереджень — станом на %@.",
  "weather.alertStatus.locationOld": "Місцезнаходження визначено %@.",
  "weather.alertStatus.coverageUnknown": "%@ ще не надіслав зведення станцій, тому зона його покриття невідома. Зведення надходить приблизно щогодини.",
@@ -547,5 +549,8 @@
  "weather.radar.loop.frame": "%1$@ · %2$lld з %3$lld",
  "weather.radar.loop.missing": "Деяких знімків за цю годину немає.",
  "weather.radar.loop.request.title": "Радар, остання година",
- "weather.radar.cached.frames": "Знімків: %lld"
+ "weather.radar.cached.frames": "Знімків: %lld",
+ "weather.alertsLine.none": "Тут попереджень немає на %@",
+ "weather.radio.mayMiss": "Частина попереджень могла не дійти",
+ "weather.radio.missedDetail": "Це могли бути також показники станції або знімок радара. Повний список попереджень це покаже. Він надходить кожні 3 години, або запитайте його зараз."
 }

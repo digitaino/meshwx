@@ -12,6 +12,7 @@ import {
   KeyValueWeatherStateStore,
   WeatherAreaSweepAssembly,
   WeatherBotState,
+  WeatherNumbering,
   WeatherStateChange,
   WeatherStateReducer,
   WeatherStoredDigest,
@@ -260,7 +261,7 @@ describe('WeatherStateReducer', () => {
     assert.equal(bot.state.digest.receivedAt, F.t0)
   })
 
-  it('a digest and a batch with the alert count give the state they give without it', () => {
+  it('a digest and a batch with the alert count give the weather they give without it', () => {
     const heard = (extra) => {
       const bot = new Bot()
       const changes = [
@@ -278,12 +279,14 @@ describe('WeatherStateReducer', () => {
     const counted = heard({ alerts_sent: 37 })
     assert.deepStrictEqual(counted.changes, without.changes)
     assert.equal(counted.state.digest.digest.alerts_sent, 37, 'the held digest keeps its count')
-    // The two places that hold the count: the digest itself, and the fingerprint of each packet by
-    // which an echo is told from another message under the same number.
+    // The three places that hold the count: the digest itself, the numbering that compares it, and
+    // the fingerprint of each packet by which an echo is told from another message under the same
+    // number.
     const apart = (state) => {
       const { alerts_sent: _, ...digest } = state.digest.digest
       return {
         ...state,
+        numbering: null,
         digest: { ...state.digest, digest },
         recentMessages: state.recentMessages.map((seen) => seen.seq)
       }
@@ -843,7 +846,7 @@ describe('WeatherStateReducer ordering', () => {
 
   it('a list that may have been cut leaves a gap without a time open', () => {
     const bot = new Bot()
-    bot.state = { ...bot.state, needsDigest: true, gapDetectedAt: null }
+    bot.state = WeatherBotState.raiseUnknown(bot.state, { at: null })
     bot.apply(F.digest({ seq: 1, nowMinutes: F.t0Minutes, entries: entriesOf(24) }), F.t0)
     assert.equal(bot.state.needsDigest, true)
     bot.apply(F.digest({ seq: 2, nowMinutes: F.t0Minutes, entries: [] }), F.t0)
@@ -890,6 +893,94 @@ describe('WeatherStateReducer ordering', () => {
       answeredAfter({ entries: [], coverage: F.austinCoverage, warning: houston }).needsDigest, false,
       'unlisted, outside the area'
     )
+  })
+
+  // MARK: - A list that states the alert count (spec §17.8)
+
+  /** A bot heard live, as `WeatherService` hears one: a packet that is late can then be placed. */
+  class LiveBot extends Bot {
+    apply(message, receivedAt, options = {}) {
+      const changes = super.apply(message, receivedAt, options)
+      if (options.isBacklog !== true) this.state = { ...this.state, lastLiveHeardAt: receivedAt }
+      return changes
+    }
+  }
+  const batch = (seq, extra = {}) => F.observations({ seq, stations: [[202, 88]], ...extra })
+  const openPlaces = (bot) => WeatherNumbering.openNumbers(bot.state.numbering).map((one) => one.position)
+  /** Observations 1 and 3 at t0. */
+  const gappedLive = () => {
+    const bot = new LiveBot()
+    bot.apply(batch(1), F.t0)
+    bot.apply(batch(3), F.t0)
+    return bot
+  }
+
+  it('a list in order with a count settles everything before it', () => {
+    const settles = (list, at, { bot = gappedLive(), ...options } = {}) => {
+      bot.apply(list, at, options)
+      return bot.state.needsDigest === false
+    }
+    const soon = F.t0 + 10_000
+    assert.equal(settles(F.digest({ seq: 4, alertsSent: 7 }), soon), true, 'ten seconds after the gap, unasked')
+    assert.equal(settles(F.digest({ seq: 4 }), soon), false, 'without a count')
+    assert.equal(settles(F.digest({ seq: 6, alertsSent: 7 }), soon), true, 'it reveals more missing itself')
+    assert.equal(settles(F.digest({ seq: 6 }), soon), false)
+    const later = { nowMinutes: F.t0Minutes + 420, alertsSent: 7 }
+    assert.equal(settles(F.digest({ seq: 90, ...later }), F.t0 + minutes(420)), true, 'after a long silence')
+    const queued = { isBacklog: true }
+    assert.equal(
+      settles(F.digest({ seq: 4, nowMinutes: F.t0Minutes + 3, alertsSent: 7 }), F.t0 + minutes(4), queued), true,
+      'from the queue'
+    )
+    assert.equal(
+      settles(F.digest({ seq: 4, nowMinutes: F.t0Minutes + 1, alertsSent: 7 }), F.t0 + minutes(4), queued), false,
+      'from the queue, and it may come from another radio'
+    )
+  })
+
+  it('it settles nothing when cut, in doubt, unplaced or at a restart', () => {
+    const at = F.t0 + 10_000
+    const kept = (list, prepare = () => {}) => {
+      const bot = gappedLive()
+      prepare(bot)
+      bot.apply(list, at)
+      return bot.state.needsDigest
+    }
+    assert.equal(kept(F.digest({ seq: 4, alertsSent: 7, entries: entriesOf(24) })), true, 'cut')
+    assert.equal(
+      kept(F.digest({ seq: 5, alertsSent: 7 }), (bot) => bot.apply(F.warning({ seq: 4 }), F.t0)), true,
+      'it leaves out a warning heard just before it'
+    )
+    assert.equal(kept(F.digest({ seq: 0, alertsSent: 7 })), true, 'unplaced')
+    assert.equal(kept(F.digest({ seq: 150, alertsSent: 7 })), true, 'at a restart')
+  })
+
+  it('a late list settles only what is before it', () => {
+    const bot = new LiveBot()
+    bot.apply(batch(1), F.t0)
+    bot.apply(batch(5), F.t0)
+    const changes = bot.apply(F.digest({ seq: 3, alertsSent: 7 }), F.t0 + 9000)
+    assert.deepStrictEqual(changes.map(({ kind }) => kind), ['lateArrival', 'digestApplied'])
+    assert.deepStrictEqual(openPlaces(bot), [4])
+    assert.equal(bot.state.numbering.listPosition, 3)
+  })
+
+  it('an earlier list of the same minute does not replace a later one', () => {
+    const bot = new LiveBot()
+    bot.apply(batch(10), F.t0)
+    bot.apply(F.digest({ seq: 12, alertsSent: 7, entries: [[F.svw42, 45]] }), F.t0)
+    const changes = bot.apply(F.digest({ seq: 11, alertsSent: 6 }), F.t0 + 9000)
+    assert.deepStrictEqual(changes.map(({ kind }) => kind), ['lateArrival', 'digestIgnoredOlder'])
+    assert.deepStrictEqual(bot.state.missingFromDigest, [F.svw42])
+    assert.equal(bot.state.numbering.listPosition, 12)
+  })
+
+  it('the two-minute rule judges each number by its own time', () => {
+    const bot = gappedLive()
+    bot.apply(batch(5), F.t0 + minutes(4))
+    bot.apply(F.digest({ seq: 6, nowMinutes: F.t0Minutes + 5 }), F.t0 + minutes(5))
+    assert.deepStrictEqual(openPlaces(bot), [4])
+    assert.equal(bot.state.gapDetectedAt, F.t0 + minutes(4))
   })
 
   it('an upgrade leaves a marker until an overlapping replacement arrives', () => {
@@ -1168,7 +1259,7 @@ describe('WeatherStateReducer ordering', () => {
     bot.apply(F.text({ seq: 4, group: 4, index: 0, total: 1, text: 'x', wasCut: true, source: 2 }), F.t0)
 
     const json = JSON.parse(JSON.stringify(bot.state))
-    for (const key of ['recentMessages', 'gapDetectedAt', 'pendingUpgrades', 'recentCancels']) {
+    for (const key of ['recentMessages', 'gapDetectedAt', 'pendingUpgrades', 'recentCancels', 'numbering']) {
       delete json[key]
     }
     // Before fingerprints the window was bare seq values.

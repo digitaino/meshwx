@@ -96,10 +96,16 @@ export const WeatherCopy = Object.freeze({
   // MARK: - Alert status line (§7.4)
 
   /**
-   * `botName` is `(botID) => name`: the line about missed messages names the bot that missed them,
-   * which may not be the page's `source`.
+   * `botName` is `(botID) => name`: the lines about something missed name the bot it was missed
+   * from, which may not be the page's `source`. `tables` name the alert a list named.
    */
-  alertStatus(status, { source, botName = () => null, place = null, areaName = null, now, timeZone, locale }) {
+  alertStatus(
+    status,
+    {
+      source, botName = () => null, place = null, areaName = null, tables = MeshWXTables.shared,
+      now, timeZone, locale,
+    },
+  ) {
     const time = (date) => WeatherFormatting.clockTime(date, { now, timeZone, locale })
     const placeName = place == null ? '' : WeatherFormatting.placeName(place.label)
     const sourceStart = WeatherFormatting.sentenceStart(source)
@@ -120,10 +126,27 @@ export const WeatherCopy = Object.freeze({
         return line(t('weather.alertStatus.radioOffline', time(status.listAsOf)), {
           caption: WeatherCopy.requestBlocked('radioOffline', { source }),
         })
-      case 'missedMessages':
-        return line(t('weather.alertStatus.missedMessages', botName(status.botID) ?? source), {
+      case 'listedAlert':
+        return line(
+          t(
+            'weather.alertStatus.listedAlert',
+            WeatherFormatting.sentenceStart(botName(status.botID) ?? source),
+            WeatherFormatting.eventName(status.identity.event, { tables }),
+          ),
+          { action: WeatherAlertStatusLineAction.askForAlerts },
+        )
+      case 'lostAlert':
+        return line(t('weather.alertStatus.lostAlert', botName(status.botID) ?? source), {
           action: WeatherAlertStatusLineAction.askForAlerts,
         })
+      case 'missedSomething': {
+        const action = WeatherAlertStatusLineAction.askForAlerts
+        if (status.since == null) return line(t('weather.radio.mayMiss'), { action })
+        const caution = t('weather.alertStatus.missedMessages', time(status.since), botName(status.botID) ?? source)
+        if (!status.showsNone) return line(caution, { action })
+        const none = t('weather.alertsLine.none', time(status.since))
+        return status.isWaiting ? line(none) : line(none, { caption: caution, action })
+      }
       case 'listOld':
         return line(t('weather.alertStatus.listOld', time(status.asOf)), {
           action: WeatherAlertStatusLineAction.askForAlerts,

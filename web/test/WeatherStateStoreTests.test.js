@@ -10,6 +10,7 @@ import { describe, it } from 'node:test'
 import {
   KeyValueWeatherStateStore,
   WeatherBotState,
+  WeatherNumbering,
   WeatherStateReducer,
   WeatherStoredCoverage,
   WeatherStoredWarning,
@@ -149,6 +150,76 @@ describe('Weather state store', () => {
     const decoded = WeatherBotState.decode(JSON.parse(JSON.stringify(state)))
     assert.deepStrictEqual(decoded, state)
     assert.equal(decoded.coverage.coverage.radius_km, 120)
+  })
+})
+
+// What a file says is missing, and what one from before the numbering said (spec §17.2).
+describe('Saved numbering', () => {
+  const batch = (seq, alertsSent = null) => F.observations({ seq, stations: [[202, 88]], alertsSent })
+  const heard = (messages, state = WeatherBotState.make({ botID: F.botID })) => messages.reduce((held, message) => ({
+    ...WeatherStateReducer.apply(message, { to: held, receivedAt: F.t0 }).state, lastLiveHeardAt: F.t0
+  }), state)
+  const json = (state) => JSON.parse(JSON.stringify(state))
+  const reloaded = async (state) => {
+    const store = new KeyValueWeatherStateStore({ storage: makeStorage() })
+    await store.save({ [F.botID]: state })
+    return (await store.load())[F.botID]
+  }
+
+  it('a flag saved by the older app loads as an unknown, with and without a time', () => {
+    for (const gapDetectedAt of [F.t0, null]) {
+      const old = { ...json(heard([batch(7)])), needsDigest: true, gapDetectedAt }
+      delete old.numbering
+      const state = WeatherBotState.decode(old)
+      assert.deepStrictEqual(state.numbering.unknown, { before: 8, noticedAt: gapDetectedAt })
+      assert.equal(state.needsDigest, true)
+      assert.equal(state.gapDetectedAt, gapDetectedAt)
+      assert.equal(WeatherBotState.missedSince(state, { at: F.t0 }), null)
+      assert.equal(WeatherBotState.isWaiting(state, { at: F.t0 }), false)
+      const list = F.digest({ seq: 8, nowMinutes: F.t0Minutes + 5 })
+      const { state: listed } = WeatherStateReducer.apply(list, { to: state, receivedAt: F.t0 + 300_000 })
+      assert.equal(WeatherNumbering.hasDoubt(listed.numbering), false)
+    }
+    const nothingHeard = json(WeatherBotState.make({ botID: F.botID }))
+    delete nothingHeard.numbering
+    assert.equal(WeatherBotState.decode({ ...nothingHeard, needsDigest: true }).numbering.unknown.before, 0)
+
+    const calm = json(heard([batch(7)]))
+    delete calm.numbering
+    const state = WeatherBotState.decode(calm)
+    assert.equal(WeatherNumbering.hasDoubt(state.numbering), false)
+    assert.equal(state.numbering.position, 7)
+  })
+
+  it('numbers, carriers and alerts survive a save', async () => {
+    const saved = heard([batch(10, 5), F.warning({ seq: 11 }), F.forecast({ seq: 13 })])
+    const loaded = await reloaded(saved)
+    assert.deepStrictEqual(loaded, saved)
+    assert.equal(WeatherNumbering.hasDoubt(loaded.numbering), true)
+    assert.equal(WeatherNumbering.hasDoubt(heard([batch(14, 6)], loaded).numbering), false)
+    assert.equal(WeatherNumbering.lostFacts(heard([batch(14, 7)], loaded).numbering).length, 1)
+  })
+
+  it('the file still tells an older app that something is missing', () => {
+    const saved = json(heard([batch(1), batch(3)]))
+    assert.equal(saved.needsDigest, true)
+    assert.equal(saved.gapDetectedAt, F.t0)
+    const settled = json(heard([batch(1, 5), batch(3, 5)]))
+    assert.equal(settled.needsDigest, false)
+    assert.equal(settled.gapDetectedAt, null)
+  })
+
+  it('numbering that disagrees with the last number, or cannot be read, is read as an older file', () => {
+    const saved = json(heard([batch(1), batch(3)]))
+    for (const numbering of [
+      { ...saved.numbering, position: 4 }, { ...saved.numbering, position: null }, { ...saved.numbering, missing: {} },
+      { ...saved.numbering, carriers: [{ position: 1 }] }, { position: 3 }, 'x', null
+    ]) {
+      const state = WeatherBotState.decode({ ...saved, numbering })
+      assert.deepStrictEqual(state.numbering, {
+        ...WeatherNumbering.make({ position: 3 }), unknown: { before: 4, noticedAt: F.t0 }
+      })
+    }
   })
 })
 

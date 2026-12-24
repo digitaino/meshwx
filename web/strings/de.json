@@ -48,7 +48,9 @@
  "weather.alertStatus.feedNone": "%@ hat bisher nichts vom Wetterdienst empfangen. Neue Warnungen erreichen dich möglicherweise nicht.",
  "weather.alertStatus.feedQuiet": "%1$@ hat seit %2$@ nichts von seinem zuständigen Wetterdienstbüro erhalten. In einer ruhigen Nacht ist das normal, aber sein Feed könnte auch ausgefallen sein.",
  "weather.alertStatus.radioOffline": "Dein Funkgerät ist nicht verbunden. Letzte Warnliste: Stand %@.",
- "weather.alertStatus.missedMessages": "Diesem Telefon sind Nachrichten von %@ entgangen. Einige Warnungen fehlen möglicherweise.",
+ "weather.alertStatus.missedMessages": "Seit %1$@ ist diesem Telefon etwas von %2$@ entgangen. Es könnte eine Warnung gewesen sein.",
+ "weather.alertStatus.listedAlert": "%1$@ führt eine Warnung auf, die dieses Telefon nicht empfangen hat: %2$@. Sie könnte diesen Ort betreffen.",
+ "weather.alertStatus.lostAlert": "Diesem Telefon ist eine Nachricht von %@ zu einer Warnung entgangen.",
  "weather.alertStatus.listOld": "Letzte Warnliste: Stand %@.",
  "weather.alertStatus.locationOld": "Dein Standort ist %@.",
  "weather.alertStatus.coverageUnknown": "%@ hat seinen Stationsbericht noch nicht gesendet, daher ist das abgedeckte Gebiet nicht bekannt. Er kommt etwa stündlich.",
@@ -547,5 +549,8 @@
  "weather.radar.loop.frame": "%1$@ · %2$lld von %3$lld",
  "weather.radar.loop.missing": "Einige Bilder dieser Stunde fehlen.",
  "weather.radar.loop.request.title": "Radar, letzte Stunde",
- "weather.radar.cached.frames": "%lld Bilder"
+ "weather.radar.cached.frames": "%lld Bilder",
+ "weather.alertsLine.none": "Keine Warnungen hier, Stand %@",
+ "weather.radio.mayMiss": "Es können Warnungen fehlen",
+ "weather.radio.missedDetail": "Es könnte auch ein Messwert oder ein Radarbild gewesen sein. Die vollständige Warnliste gibt Aufschluss. Sie kommt alle 3 Stunden, oder du fragst sie jetzt an."
 }
