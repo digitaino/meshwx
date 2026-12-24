@@ -458,6 +458,18 @@ def test_warning_truncated_issue_time_raises():
         v5.decode(data[:-1])
 
 
+@pytest.mark.parametrize("n", [0, 1, 2])
+def test_a_polygon_of_fewer_than_three_vertices_is_refused(n):
+    head = v5.encode_warning(17, BOT, event=3, office=35, etn=42, expires_min=NOW + 45)
+    data = bytearray(head)
+    data[12] |= 0b10                                          # tags: a polygon follows
+    data += bytes([n]) + bytes(6 + 4 * n)                     # long enough for any reading of n
+    with pytest.raises(ValueError, match="polygon needs at least 3"):
+        v5.decode(bytes(data))
+    with pytest.raises(ValueError, match="polygon"):          # n = 0, and nothing after it
+        v5.decode(bytes(head[:12]) + b"\x02\x00\x00" + bytes([n]))
+
+
 # ---------------------------------------------------------------------------
 # Cancel
 # ---------------------------------------------------------------------------

@@ -763,6 +763,8 @@ def _decode_warning(data: bytes, hdr: Header) -> dict:
         _need(data, off + 1, "polygon count")
         n = data[off]
         off += 1
+        if n < MIN_POLYGON_VERTICES:
+            raise ValueError(f"polygon needs at least {MIN_POLYGON_VERTICES} vertices, got {n}")
         _need(data, off + 6 + 4 * (n - 1), "polygon")
         lat = _unpack_i24(data, off) / 10000.0
         lon = _unpack_i24(data, off + 3) / 10000.0

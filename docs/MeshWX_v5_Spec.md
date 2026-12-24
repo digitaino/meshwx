@@ -419,8 +419,9 @@ is 15 + 27 + 9 = 51 bytes, 53 with the issue time and 55 with a start.
 - When a warning, watch, advisory or statement becomes active in the bot's coverage (section 10),
   with flags bit 0 clear; and on request (section 14), with bit 0 set.
 - Again, with bit 0 set, whenever something material changes: the expiry (to the minute), the
-  start (to the minute), the tags, the list of zones or counties, or the number of polygon
-  vertices. Not for a change of wording.
+  start (to the minute, while the old or the new one is still ahead), the tags, the list of zones
+  or counties, or the polygon (any vertex added, removed or moved by 0.001° or more). Not for a
+  change of wording, and not because a start has passed and the product no longer states it.
 - A product in force "until further notice" has no expiry, so the bot gives it the time it will
   keep it until: 24 hours after the UGC expiry of its segment, or after the product's own issue
   time when there is none, unless it is cancelled first. That invented expiry moves only when a new
@@ -808,10 +809,10 @@ A picture of what is active, for the whole country or for the states a person as
 of UGC numbers. The phone already ships every zone and county outline (`zones.geojson`,
 `counties.geojson`, section 16), so the mesh carries no map: four bytes cover anything from one
 zone to 64 consecutive ones (county numbers are odd, so a county takes an entry of its own), and the
-phone fills in its own outlines. Real products run at about 3.6 runs
-per alert, so the 125 alerts active on an ordinary afternoon are some 450 runs: a national `>wmap`
-(warnings and watches, a third of them) is around five packets, and `>wmap all` fills eight and
-comes back cut. A sweep of one or two states is usually one packet.
+phone fills in its own outlines. A sweep stops at 8 packets, 288 runs. On a busy day, with several
+hundred alerts active in the country, a national `>wmap` (warnings and watches) has about twice that
+many runs and `>wmap all` more than three times, so both come back **cut**, the most severe first
+(12.2). A sweep of one or two states is usually one packet.
 
 Request only, never scheduled. It answers `>wmap` (warnings and watches) and `>wmap all`
 (advisories and statements as well), for the country or for a list of states (12.3). Like every

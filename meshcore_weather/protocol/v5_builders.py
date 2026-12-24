@@ -384,18 +384,69 @@ def warning_fingerprint(w: dict) -> tuple:
     products are still in the store, so counting it would resend warnings for
     no reason a phone could see.
 
-    The start (revision 12) is here, to the minute, but only when there is one
+    The polygon is compared vertex by vertex: one that shrinks or moves often
+    keeps its number of corners, and phones would go on warning places the
+    Weather Service has released.
+
+    The start (revision 12) is last, to the minute, and only when there is one
     to send: a watch moved from Wednesday evening to Wednesday afternoon has
-    to reach the phone. A product without one keeps the fingerprint it had
-    before revision 12, so the upgrade resends only the warnings that gain a
-    start, which are the ones phones have been showing wrongly."""
+    to reach the phone. Compare two fingerprints with `same_fingerprint`, which
+    knows that a start already past no longer counts."""
     exact = isinstance(w.get("expires_at"), datetime) and not w.get("expires_estimated")
     fp = (expires_min(w) if exact else expires_min(w) // 30, int(w.get("hail_qin") or 0),
           int(w.get("wind_mph") or 0),
           int(w.get("tornado_tag") or 0), int(w.get("flood_source") or 0), int(w.get("flood_damage") or 0),
-          tuple(sorted(w.get("ugcs") or [])), len(w.get("vertices") or []))
+          tuple(sorted(w.get("ugcs") or [])), _polygon_key(w.get("vertices")))
     start = begins_min(w)
     return fp if start is None else fp + (start,)
+
+
+_FP_POLYGON, _FP_START = 7, 8       # places in warning_fingerprint; the start may be absent
+
+
+def _polygon_key(vertices) -> tuple:
+    """The polygon in thousandths of a degree, the step a Warning's vertices
+    have on the wire, as one flat run of numbers: lat, lon, lat, lon, ...
+    It starts at the ring's lowest corner, so the same ring listed from another
+    corner is the same polygon. Empty below 3 vertices, which `warning_message`
+    sends as no polygon."""
+    ring = [(round(float(la) * 1000), round(float(lo) * 1000)) for la, lo in vertices or []]
+    if len(ring) < v5.MIN_POLYGON_VERTICES:
+        return ()
+    ring = min(ring[i:] + ring[:i] for i in range(len(ring)))
+    return tuple(x for point in ring for x in point)
+
+
+def same_fingerprint(sent, current, at_min: int) -> bool:
+    """Whether what was sent still says what the warning says now, at `at_min`
+    (Unix minutes). Either side may be a tuple or the list the state file holds.
+
+    A start that has passed is left out on both sides. A continuation issued
+    after the start usually drops it, and a phone keeps the start it holds
+    (spec 17.3), so nothing on it would change; dropping it on one side only
+    would resend every warning the moment it takes effect.
+
+    State saved by an earlier version holds the number of vertices where the
+    polygon is now. It is compared by number, so an upgrade does not send every
+    active warning again. A damaged entry is the same as nothing: the warning is
+    sent and the entry replaced."""
+    if not isinstance(sent, (list, tuple)) or len(sent) <= _FP_POLYGON:
+        return False
+    held, polygon = sent[_FP_POLYGON], current[_FP_POLYGON]
+    if not isinstance(held, (int, list, tuple)) or not all(isinstance(x, int) for x in sent[_FP_START:]):
+        return False
+
+    def start(fp) -> int | None:
+        return fp[_FP_START] if len(fp) > _FP_START and fp[_FP_START] > at_min else None
+
+    if isinstance(held, int):
+        same_polygon = (held if held >= v5.MIN_POLYGON_VERTICES else 0) == len(polygon) // 2
+    else:
+        same_polygon = list(held) == list(polygon)
+
+    def rest(fp) -> list:
+        return [list(x) if isinstance(x, tuple) else x for x in fp[:_FP_POLYGON]]
+    return same_polygon and rest(sent) == rest(current) and start(sent) == start(current)
 
 
 def _decimate(points: list, n: int) -> list:

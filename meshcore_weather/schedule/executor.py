@@ -115,7 +115,8 @@ def _build_warnings(job: BroadcastJob, ctx: ExecutorContext) -> list[bytes]:
         fp = _fp_list(w)
         st = ctx.warning_state.get(key)
         protected = _code(w) in b.LIFE_SAFETY
-        if st is not None and st.get("fp") == fp:
+        if st is not None and b.same_fingerprint(st.get("fp"), fp, int(now // 60)):
+            st["fp"] = fp       # nothing to send; replaces a fingerprint saved in an older form
             if st.get("repeat_at") and now >= st["repeat_at"]:
                 plans.append((True, "repeat", key, w, st, fp))   # only life-safety warnings are repeated
             continue

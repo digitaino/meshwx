@@ -1,9 +1,12 @@
 """Store data -> v5 messages (protocol/v5_builders.py) and the warnings job
 state machine (schedule/executor.py): new, update, repeat, cancel."""
 
+import json
 import re
 import time
 from datetime import datetime, timedelta, timezone
+
+import pytest
 
 from meshcore_weather.protocol import v5
 from meshcore_weather.protocol import v5_builders as b
@@ -652,3 +655,166 @@ def test_every_builder_stays_inside_the_send_limit_at_its_maxima(monkeypatch):
     assert longest["digest"] == 10 + 6 * v5.MAX_DIGEST_ENTRIES == 160
     assert longest["observations"] == 9 + 11 * 12 + 6 == 147
     assert all(v5.decode(p)["coarse"] for p in sent["radar"])
+
+
+# -- What counts as a change ----------------------------------------------------------
+
+WARNINGS_JOB = BroadcastJob(id="warnings", name="w", product="warnings", location_type="coverage", interval_minutes=2)
+
+
+def _minute(offset_min):
+    """A whole minute, `offset_min` from now."""
+    return datetime.fromtimestamp((int(time.time() // 60) + offset_min) * 60, timezone.utc)
+
+
+def _with_start(start_min, **kw):
+    """Issued three hours ago, in force until six hours from now."""
+    w = {**_warning(phen="WS", vertices=False, ugcs=("TXZ191", "TXZ192"), hail=0, wind=0, **kw),
+         "issued_at": _minute(-180), "expires_at": _minute(360)}
+    if start_min is not None:
+        w["onset_at"] = _minute(start_min)
+    return w
+
+
+def _old_fp(w):
+    """The fingerprint as earlier versions saved it: a vertex count, no polygon."""
+    fp = json.loads(json.dumps(ex._fp_list(w)))
+    fp[7] = len(w["vertices"])
+    return fp
+
+
+def _old_state(*warnings, sent_at=1.0):
+    out = {}
+    for w in warnings:
+        event, office, etn = ident = b.warning_identity(w)
+        out[b.identity_str(ident)] = {"fp": _old_fp(w), "expires": b.expires_min(w), "event": event,
+                                      "office": office, "etn": etn, "sent_at": sent_at, "repeat_at": None}
+    return out
+
+
+def test_a_polygon_that_changes_with_the_same_corner_count_is_sent(monkeypatch):
+    w = _warning()
+    ctx = _ctx(monkeypatch, [w])
+    ex._build_warnings(WARNINGS_JOB, ctx)
+    w["vertices"] = [(30.30, -97.90), (30.45, -97.85), (30.40, -97.75), (30.25, -97.78)]     # the east half released
+    out = ex._build_warnings(WARNINGS_JOB, ctx)
+    assert len(out) == 1
+    d = v5.decode(out[0])
+    assert d["update"] is True and d["polygon"][2] == [30.40, -97.75]
+    assert ex._build_warnings(WARNINGS_JOB, ctx) == []
+
+
+def test_a_polygon_move_the_wire_cannot_show_is_not_a_change(monkeypatch):
+    w = _warning()
+    ctx = _ctx(monkeypatch, [w])
+    ex._build_warnings(WARNINGS_JOB, ctx)
+    w["vertices"] = [(la + 0.0002, lo - 0.0002) for la, lo in w["vertices"]]
+    assert ex._build_warnings(WARNINGS_JOB, ctx) == []
+    w["vertices"] = [(la + 0.002, lo) for la, lo in w["vertices"]]
+    assert len(ex._build_warnings(WARNINGS_JOB, ctx)) == 1
+
+
+def test_the_same_ring_from_another_corner_is_not_a_change(monkeypatch):
+    w = _warning()
+    ctx = _ctx(monkeypatch, [w])
+    ex._build_warnings(WARNINGS_JOB, ctx)
+    ring = list(w["vertices"])
+    for i in range(1, len(ring)):
+        w["vertices"] = ring[i:] + ring[:i]
+        assert ex._build_warnings(WARNINGS_JOB, ctx) == []
+    w["vertices"] = [ring[1], ring[0], *ring[2:]]                  # the same corners, another shape
+    assert len(ex._build_warnings(WARNINGS_JOB, ctx)) == 1
+
+
+@pytest.mark.parametrize("damage", [
+    lambda fp: fp[:7] + [None], lambda fp: fp[:7] + ["4"], lambda fp: fp[:7] + [{}], lambda fp: fp[:7] + [[None]],
+    lambda fp: fp[:8] + [None], lambda fp: fp[:8] + ["soon"], lambda fp: [None] * 8, lambda fp: fp[:3],
+    lambda fp: [], lambda fp: None, lambda fp: 7, lambda fp: "x" * 9, lambda fp: {"a": 1},
+])
+def test_a_damaged_stored_fingerprint_is_sent_once_and_replaced(monkeypatch, damage):
+    w = _warning()
+    ctx = _ctx(monkeypatch, [w])
+    ex._build_warnings(WARNINGS_JOB, ctx)
+    st = next(iter(ctx.warning_state.values()))
+    st["fp"] = damage(st["fp"])
+    assert len(ex._build_warnings(WARNINGS_JOB, ctx)) == 1
+    assert next(iter(ctx.warning_state.values()))["fp"] == ex._fp_list(w)
+    assert ex._build_warnings(WARNINGS_JOB, ctx) == []
+
+
+def test_a_start_that_has_passed_is_no_change_whichever_side_states_it(monkeypatch):
+    active = [_with_start(60)]
+    ctx = _ctx(monkeypatch, active)
+    assert v5.decode(ex._build_warnings(WARNINGS_JOB, ctx)[0])["begins_min"] is not None
+    later = time.time() + 61 * 60
+    monkeypatch.setattr(ex.time, "time", lambda: later)            # the start goes by
+    assert ex._build_warnings(WARNINGS_JOB, ctx) == []             # the same product, now in effect
+    active[0] = {k: v for k, v in active[0].items() if k != "onset_at"}
+    assert ex._build_warnings(WARNINGS_JOB, ctx) == []             # a continuation without the start
+
+
+def test_a_start_still_ahead_on_either_side_is_a_change(monkeypatch):
+    for sent, current in ((60, None), (60, 30), (None, 60), (-30, 60), (60, -30)):
+        active = [_with_start(sent)]
+        ctx = _ctx(monkeypatch, active)
+        ex._build_warnings(WARNINGS_JOB, ctx)
+        active[0] = _with_start(current)
+        assert len(ex._build_warnings(WARNINGS_JOB, ctx)) == 1, (sent, current)
+    for sent, current in ((-30, None), (None, -30), (-30, -60)):
+        active = [_with_start(sent)]
+        ctx = _ctx(monkeypatch, active)
+        ex._build_warnings(WARNINGS_JOB, ctx)
+        active[0] = _with_start(current)
+        assert ex._build_warnings(WARNINGS_JOB, ctx) == [], (sent, current)
+
+
+def test_the_first_start_after_an_upgrade_resends_nothing(monkeypatch):
+    """A state file in the old form, through the scheduler's own load and save."""
+    import meshcore_weather.schedule.scheduler as sched_mod
+    from unittest.mock import MagicMock
+    from meshcore_weather.parser.weather import WeatherStore
+    storm, ahead, begun = _warning(etn=1), _with_start(60, etn=2), _with_start(-30, etn=3)
+    active = [storm, ahead, begun]
+    ctx = _ctx(monkeypatch, active)
+    sched_mod._STATE_PATH.write_text(json.dumps({"warnings": _old_state(*active), "next_seq": 117}))
+
+    def restart():
+        s = sched_mod.Scheduler(WeatherStore(), MagicMock(last_advert_at=None))
+        s._load_state()
+        ctx.warning_state = s._warning_state
+        return s
+    s = restart()
+    assert len(ctx.warning_state) == 3
+    begun.pop("onset_at")                                          # its continuation came during the restart
+    assert ex._build_warnings(WARNINGS_JOB, ctx) == []
+    assert all(st["fp"] == ex._fp_list(w) for st, w in zip(ctx.warning_state.values(), active))
+    s._save_state()
+    restart()                                                      # and the new form reads back as itself
+    assert ex._build_warnings(WARNINGS_JOB, ctx) == []
+    storm["vertices"] = [(la, lo + 0.05) for la, lo in storm["vertices"]]
+    out = ex._build_warnings(WARNINGS_JOB, ctx)
+    assert [v5.decode(m)["etn"] for m in out] == [1]
+
+
+def test_a_real_change_during_the_upgrade_is_still_sent(monkeypatch):
+    longer, corner, moved = _warning(etn=1), _warning(etn=2), _with_start(60, etn=3)
+    ctx = _ctx(monkeypatch, [longer, corner, moved])
+    ctx.warning_state = _old_state(longer, corner, moved)
+    longer["expires_at"] += timedelta(minutes=30)
+    corner["vertices"] = corner["vertices"][:3]
+    moved["onset_at"] += timedelta(minutes=30)
+    out = [v5.decode(m) for m in ex._build_warnings(WARNINGS_JOB, ctx)]
+    assert [d["etn"] for d in out] == [1, 2, 3] and all(d["update"] for d in out)
+
+
+def test_the_state_saved_on_the_live_bot_reads_as_unchanged():
+    saved = [29968680, 0, 0, 0, 0, 0, ["TXZ195", "TXZ196", "TXZ197", "TXZ198", "TXZ211", "TXZ212"], 0, 29968200]
+
+    def at(minute):
+        return datetime.fromtimestamp(minute * 60, timezone.utc)
+    w = {"expires_at": at(29968680), "issued_at": at(29967400), "onset_at": at(29968200), "ugcs": list(saved[6])}
+    assert b.same_fingerprint(saved, b.warning_fingerprint(w), 29968072)               # before it begins
+    w.pop("onset_at")
+    assert not b.same_fingerprint(saved, b.warning_fingerprint(w), 29968072)           # begins now, not at 06:00
+    assert b.same_fingerprint(saved, b.warning_fingerprint(w), 29968200)               # already begun: nothing new
+    assert not b.same_fingerprint(None, b.warning_fingerprint(w), 29968200)
