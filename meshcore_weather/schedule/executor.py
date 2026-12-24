@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
+from typing import Callable
 
 from meshcore_weather.config import settings
 from meshcore_weather.geodata import resolver
@@ -38,9 +39,6 @@ class ExecutorContext:
     home: tuple[float, float] | None = None
     radius_km: float = 0.0
     home_offices: set[str] = field(default_factory=set)
-    # set by the warnings builder when a cancel went out: the scheduler
-    # sends a digest a minute later
-    cancel_sent: bool = False
     # Packets the scheduled-transmission ceiling still allows this hour (the
     # scheduler sets it before the warnings job; None = no ceiling). Life-
     # safety warnings and their repeat go out whatever it says; anything else
@@ -167,7 +165,6 @@ def _build_warnings(job: BroadcastJob, ctx: ExecutorContext) -> list[bytes]:
         elif kind == "cancel":
             ctx.warning_state.pop(key, None)
             out.append(b.cancel_message(ctx.seq.next(), ctx.bot, (st["event"], st["office"], st["etn"])))
-            ctx.cancel_sent = True
             logger.info("Warning %s: cancelled before expiry", key)
         else:
             msg = b.warning_message(ctx.seq.next(), ctx.bot, w, update=st is not None, keep=keep)
@@ -186,16 +183,20 @@ def _build_warnings(job: BroadcastJob, ctx: ExecutorContext) -> list[bytes]:
     return out
 
 
-def _build_digest(job: BroadcastJob, ctx: ExecutorContext) -> list[bytes]:
+def _build_digest(job: BroadcastJob, ctx: ExecutorContext) -> list[Callable[[], bytes]]:
+    """One item that `Scheduler.transmit` calls when the list's turn on the
+    air has come, so it names every alert that went out ahead of it."""
     if area_blocked(job, ctx):
         return []
-    active = extract_active_warnings(ctx.store, coverage=ctx.coverage)
-    health = b.feed_health(ctx.store, ctx.home_offices)
-    # Aggregated from many products, so it states the store-wide source
-    # (spec 2.3). Warnings, observations and forecasts take theirs from the
-    # products they were built from, inside the builders.
-    return [b.digest_message(ctx.seq.next(), ctx.bot, active, health,
-                             source=ctx.store.products_source())]
+
+    def build() -> bytes:
+        active = extract_active_warnings(ctx.store, coverage=ctx.coverage)
+        # Aggregated from many products, so it states the store-wide source
+        # (spec 2.3). Warnings, observations and forecasts take theirs from the
+        # products they were built from, inside the builders.
+        return b.digest_message(0, ctx.bot, active, b.feed_health(ctx.store, ctx.home_offices),
+                                source=ctx.store.products_source())
+    return [build]
 
 
 def _build_observations(job: BroadcastJob, ctx: ExecutorContext) -> list[bytes]:
@@ -365,7 +366,7 @@ PRODUCT_BUILDERS = {
 
 
 class BroadcastExecutor:
-    def run_job(self, job: BroadcastJob, ctx: ExecutorContext) -> list[bytes]:
+    def run_job(self, job: BroadcastJob, ctx: ExecutorContext) -> list[bytes | Callable[[], bytes]]:
         builder = PRODUCT_BUILDERS.get(job.product)
         if builder is None:
             logger.warning("job %s: unknown product %r", job.id, job.product)

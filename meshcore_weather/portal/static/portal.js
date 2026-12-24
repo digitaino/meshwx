@@ -1721,7 +1721,7 @@ var Portal = {
         { k: "MCW_STRANGER_REPLY_GAP_S", label: "The same person again after (s)", type: "number", min: 0, max: 86400 },
         { group: "Scheduled broadcasts" },
         { k: "MCW_SCHEDULED_PACKETS_PER_HOUR", label: "Packets per hour, every job together", type: "number", min: 1, max: 5000,
-          hint: "Tornado, severe thunderstorm, flash flood and extreme wind warnings and their one repeat always go out and count; past the ceiling everything else waits for the hour to free up." },
+          hint: "Tornado, severe thunderstorm, flash flood and extreme wind warnings, their one repeat and the alert list always go out and count; past the ceiling everything else waits for the hour to free up." },
       ] },
       { id: "coverage", title: "Coverage", why: "The area the scheduled broadcasts and the \"nearest bot\" rule use. Text replies cover the whole country either way.", fields: [
         { k: "MCW_HOME_CITIES", label: "Home city, then any extra cities", ph: "Austin TX, San Antonio TX", wide: true,

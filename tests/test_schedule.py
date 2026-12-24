@@ -625,17 +625,17 @@ async def test_spent_hourly_budget_builds_nothing_and_says_busy_once(monkeypatch
     start = r.scheduler.next_seq
     # Nothing is built; the one packet is the 6-byte "busy", off the budget.
     assert await r.handle_request(">d", "a") == "hourly budget spent, told busy"
-    assert built == [] and r.scheduler.next_seq == start + 1 and len(r._sent) == PER_HOUR
+    assert built == [] and r.scheduler.next_seq == (start + 1) & 0xFF and len(r._sent) == PER_HOUR
     sent = radio.send_channel_data.await_args.args[-1]
     busy = v5.decode(bytes(sent))
     assert busy["name"] == "not_available" and busy["reason"] == v5.REASON_RATE_LIMITED
     # Told once a minute per radio: the next refusal is silent.
     r._last_by_sender.clear()
     assert await r.handle_request(">d", "a") == "hourly budget spent"
-    assert r.scheduler.next_seq == start + 1
+    assert r.scheduler.next_seq == (start + 1) & 0xFF
     # A radar refusal is never "busy": reason 4 there means "sent minutes ago".
     assert await r.handle_request(">radar 30.27,-97.74", "b") == "hourly budget spent"
-    assert r.scheduler.next_seq == start + 1
+    assert r.scheduler.next_seq == (start + 1) & 0xFF
 
 
 def _product(awips: str, text: str, age_min: int = 10, seq: int = 1) -> dict:

@@ -137,23 +137,23 @@ def _sched(monkeypatch, tmp_path, key=KEY_A, jobs=None):
 @pytest.mark.asyncio
 async def test_other_jobs_wait_at_the_ceiling_and_say_so_once_an_hour(monkeypatch, tmp_path, caplog):
     monkeypatch.setattr(settings, "scheduled_packets_per_hour", 3)
-    monkeypatch.setitem(ex.PRODUCT_BUILDERS, "digest", lambda job, ctx: [v5.encode_cancel(0, 1, event=3, office=35, etn=99)])
+    monkeypatch.setitem(ex.PRODUCT_BUILDERS, "coverage", lambda job, ctx: [v5.encode_cancel(0, 1, event=3, office=35, etn=99)])
     s, sent = _sched(monkeypatch, tmp_path, jobs=[
-        BroadcastJob(id="digest", name="d", product="digest", location_type="coverage", interval_minutes=1)])
+        BroadcastJob(id="coverage", name="c", product="coverage", location_type="coverage", interval_minutes=1)])
     await s._reload_config()
     for j in s._config.jobs:                            # the core jobs load_config adds: not due
-        if j.id != "digest":
+        if j.id != "coverage":
             s._last_run[j.id] = time.time()
     s._sched_sent.extend([time.time()] * 3)             # the hour is spent
     with caplog.at_level(logging.WARNING, logger="meshcore_weather.schedule.scheduler"):
         assert await s.tick() == 0
         assert await s.tick() == 0
-    assert not sent and "digest" not in s._last_run      # not counted as run: it is tried again
+    assert not sent and "coverage" not in s._last_run      # not counted as run: it is tried again
     assert len([r for r in caplog.records if "ceiling" in r.getMessage()]) == 1
     st = s.ceiling_status()
-    assert st["spent"] and st["used"] == 3 and st["jobs_waited"] == ["digest"] and st["opens_in_s"] > 3500
+    assert st["spent"] and st["used"] == 3 and st["jobs_waited"] == ["coverage"] and st["opens_in_s"] > 3500
     s._sched_sent.clear()                               # an hour later
-    assert await s.tick() == 1 and len(sent) == 1 and "digest" in s._last_run
+    assert await s.tick() == 1 and len(sent) == 1 and "coverage" in s._last_run
 
 
 @pytest.mark.asyncio

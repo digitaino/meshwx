@@ -908,7 +908,8 @@ def _limit_rows(bot) -> list[dict]:
 
         # The scheduled jobs' own ceiling (schedule/scheduler.py): what the
         # warnings, digest, observations, forecast and coverage jobs may put
-        # on the air in an hour, life-safety warnings always included.
+        # on the air in an hour, life-safety warnings and the alert list
+        # always included.
         sched = getattr(responder, "scheduler", None)
         if sched is not None and hasattr(sched, "ceiling_status"):
             cs = sched.ceiling_status(now)
@@ -917,7 +918,7 @@ def _limit_rows(bot) -> list[dict]:
                 "id": "scheduled",
                 "name": "Scheduled broadcasts",
                 "rule": (f"{cs['cap']} packets an hour, every scheduled job together; tornado, severe "
-                         "thunderstorm, flash flood and extreme wind warnings always go"),
+                         "thunderstorm, flash flood and extreme wind warnings and the alert list always go"),
                 "detail": (f"{cs['used']} of {cs['cap']} packets in the last hour"
                            + (f"; waited for room: {', '.join(waited)}" if waited else "")),
                 "used": cs["used"], "cap": cs["cap"],

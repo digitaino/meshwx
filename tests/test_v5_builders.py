@@ -100,7 +100,7 @@ def test_warnings_job_sends_new_then_repeats_then_ignores_wording_then_cancels(m
 
     active.clear()                                                 # gone with time left: cancel
     out = ex._build_warnings(job, ctx)
-    assert len(out) == 1 and v5.decode(out[0])["name"] == "cancel" and ctx.cancel_sent
+    assert len(out) == 1 and v5.decode(out[0])["name"] == "cancel"
     assert key not in ctx.warning_state
 
 
@@ -111,7 +111,7 @@ def test_expired_warning_disappears_without_a_cancel(monkeypatch):
     job = BroadcastJob(id="warnings", name="w", product="warnings", location_type="coverage", interval_minutes=2)
     ex._build_warnings(job, ctx)
     active.clear()
-    assert ex._build_warnings(job, ctx) == [] and not ctx.cancel_sent
+    assert ex._build_warnings(job, ctx) == [] and not ctx.warning_state
 
 
 def test_text_messages_chunk_and_share_a_group():

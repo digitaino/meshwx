@@ -289,8 +289,10 @@ class AppResponder:
         if not msgs:
             msgs = [b.not_available(seq.next(), bot, cmd, v5.REASON_NO_DATA)]
         # A refusal for a limit replaces nothing: the answer it stands on may
-        # still need its resend.
-        if msgs[0][3] >> 4 != v5.TYPE_NOT_AVAILABLE or v5.decode(msgs[0])["reason"] != v5.REASON_RATE_LIMITED:
+        # still need its resend. A callable is a list still to be built.
+        first = msgs[0]
+        if (callable(first) or first[3] >> 4 != v5.TYPE_NOT_AVAILABLE
+                or v5.decode(first)["reason"] != v5.REASON_RATE_LIMITED):
             dropped = delivery_tracker.supersede(earlier)
             if dropped:
                 logger.info("Answering %r again: %d pending echo resend(s) of the last answer dropped", text, dropped)
@@ -488,18 +490,29 @@ class AppResponder:
                 return False        # this one has not been covered: build it
         return True
 
+    def _list_item(self, cmd: str, bot: int, offices: set[str]) -> Callable[[], bytes]:
+        """The Digest of an answer, built when `Scheduler.transmit` calls it:
+        every alert that went out ahead of it is on it. A build that fails
+        answers Not available, so the phone does not wait for nothing."""
+        def build() -> bytes:
+            try:
+                active = extract_active_warnings(self.store, coverage=self.coverage)
+                return b.digest_message(0, bot, active, b.feed_health(self.store, offices),
+                                        source=self.store.products_source())
+            except Exception:
+                logger.exception("The list for `>%s` could not be built", cmd)
+                return b.not_available(0, bot, cmd, v5.REASON_BOT_ERROR)
+        return build
+
     def _answer(self, cmd: str, arg: str, seq: b.SeqCounter, bot: int, again: bool = False,
-                packed: v5.RequestTag | None = None) -> list[bytes]:
+                packed: v5.RequestTag | None = None) -> list[bytes | Callable[[], bytes]]:
         ctx = self._scheduler.context()
         # Every message aggregated from many products states the store-wide
         # source; the ones built from a single product take that product's
         # own (spec 2.3).
         store_source = self.store.products_source()
         if cmd == "d":
-            active = extract_active_warnings(self.store, coverage=self.coverage)
-            return [b.digest_message(seq.next(), bot, active,
-                                     b.feed_health(self.store, ctx.home_offices),
-                                     source=store_source)]
+            return [self._list_item(cmd, bot, ctx.home_offices)]
 
         # `>cov` describes the bot itself, not a place, so coverage never
         # filters it and the answer is always one packet (spec 10).
@@ -525,14 +538,12 @@ class AppResponder:
                     keep = {ugc}
                 if not active:
                     return [b.not_available(seq.next(), bot, "w", v5.REASON_NO_DATA)]
-            # The Digest breaks ties in the order it is given: newest start first.
+            # Ties in the answer's order go to the newest start.
             active.sort(key=lambda w: w.get("onset_unix_min") or 0, reverse=True)
             out = [m for w in sorted(active, key=b.answer_rank)[:MAX_WARNINGS_PER_REQUEST]
                    if (m := b.warning_message(seq.next(), bot, w, update=True, keep=keep))]
             if not arg:
-                out.append(b.digest_message(seq.next(), bot, active,
-                                            b.feed_health(self.store, ctx.home_offices),
-                                            source=store_source))
+                out.append(self._list_item(cmd, bot, ctx.home_offices))
             return out
 
         # `>wmap [all] [states]`: the picture as an Area sweep (spec 12). Up to

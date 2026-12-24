@@ -532,9 +532,11 @@ def digest_message(seq: int, bot: int, active: list[dict], feed_health: int,
                    source: int = v5.SOURCE_UNSTATED) -> bytes:
     """The active-warning digest. It is aggregated from many products, so
     `source` is the store-wide answer its caller got from
-    `WeatherStore.products_source()` (spec 2.3)."""
+    `WeatherStore.products_source()` (spec 2.3). Soonest to expire first, and
+    of equal expiries the newest start first, so every list is cut the same
+    way."""
     entries = []
-    for w in sorted(active, key=expires_min):
+    for w in sorted(active, key=lambda w: (expires_min(w), -(w.get("onset_unix_min") or 0))):
         ident = warning_identity(w)
         if ident is None:
             continue

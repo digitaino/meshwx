@@ -5,18 +5,22 @@ so the sequence counter and the spacing are shared).
 Each tick: reload the config if the portal changed it, run the jobs that
 are due, send what they built with a gap between packets, keep per-job
 stats. Warning state (what was sent, with which fingerprint), the next
-header seq, when each job last ran and when the node last adverted are
-persisted, so a restart neither re-sends every active warning as new, nor
-jumps the sequence apps track, nor puts the digest, observations, forecast,
-coverage statement and an advert on the air again just because the
-process started.
+header seq, the alert count, the alert list still owed, when each job last
+ran and when the node last adverted are persisted, so a restart neither
+re-sends every active warning as new, nor jumps the sequence apps track, nor
+puts the digest, observations, forecast, coverage statement and an advert on
+the air again just because the process started.
+
+A warning or cancel the warnings job puts on the air is followed by the alert
+list (the Digest) five minutes later, counted from the first one not yet
+followed by a list, and at most once every 15 minutes (_list_due_at).
 
 Two more guards for a bot nobody is watching:
 
 - a ceiling on scheduled packets per hour, every job together
-  (MCW_SCHEDULED_PACKETS_PER_HOUR). Life-safety warnings and their repeat
-  always go and count; past it the other jobs wait (WARNING once an hour,
-  and a row on the portal's limits card);
+  (MCW_SCHEDULED_PACKETS_PER_HOUR). Life-safety warnings, their repeat and
+  the alert list always go and count; past it the other jobs wait (WARNING
+  once an hour, and a row on the portal's limits card);
 - a per-bot jitter, from the node's public key, on when each periodic job
   first runs after a start, so two bots that boot together do not stay in
   lock-step.
@@ -34,9 +38,11 @@ import hashlib
 import json
 import logging
 import math
+import os
 import time
 from collections import deque
 from pathlib import Path
+from typing import Callable
 
 from meshcore_weather.activity import EventDir, activity_log
 from meshcore_weather.config import settings
@@ -61,7 +67,15 @@ logger = logging.getLogger(__name__)
 TX_SPACING = 2.0                 # seconds between consecutive packets
 TICK_INTERVAL_SECONDS = 30
 FIRST_TICK_DELAY_S = 15          # settle before the first tick (after the backlog, see _tick_loop)
-DIGEST_AFTER_CANCEL_S = 60
+LIST_AFTER_ALERT_S = 300         # the alert list, after the first alert packet no list has followed
+LIST_AFTER_ALERT_GAP_S = 900     # least time between two lists sent for that reason
+LIST_RETRY_S = 300               # a list the radio did not take is tried again after this
+# With no saved alert count the byte stays off the air for this long. Apps
+# compare two counts within 6 hours only, so none from before the loss is ever
+# compared with one from after it; the seventh hour is for the clocks.
+ALERTS_HOLD_S = 7 * 3600
+ALERT_TYPES = (v5.TYPE_WARNING, v5.TYPE_CANCEL)      # what the alert count counts
+COUNT_CARRIERS = (v5.TYPE_DIGEST, v5.TYPE_OBS)       # what carries it
 # The first run of a periodic job after a start waits up to this long, by a
 # fraction taken from the node's key and the job (and at most a quarter of
 # the job's interval). The warnings job is not delayed: it sends changes only.
@@ -96,6 +110,15 @@ def load_advert_record() -> dict | None:
     except (OSError, ValueError, AttributeError, TypeError):
         pass                                     # no file, or not ours to read: advert as usual
     return None
+
+
+def _number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _is_alert(item) -> bool:
+    """A Warning or a Cancel. A callable item is never one."""
+    return not callable(item) and item[3] >> 4 in ALERT_TYPES
 
 
 def jitter_fraction(seed: str, job_id: str) -> float:
@@ -144,9 +167,23 @@ class Scheduler:
         # just sent is not sent again as an answer, nor the other way round.
         self._radar_state: dict = {}
         self.radar_on_air: dict[tuple[int, int, int, int], float] = {}
-        self._digest_due_at: float | None = None
+        # The alert list: when the first alert packet no list has followed went
+        # out (None: nothing is owed), when a list last went out for that
+        # reason, and the earliest the next try may start.
+        self._list_owed_since: float | None = None
+        self._alert_list_at = 0.0
+        self._list_retry_at = 0.0
+        # The alert count: Warning and Cancel packets handed to the radio, mod
+        # 256. Off the air until this time.monotonic() when none was saved
+        # (None: it is sent).
+        self._alerts_sent = 0
+        self._alerts_hold_until: float | None = time.monotonic() + ALERTS_HOLD_S
+        # (next seq, alert count) past the batch on its way out, as saved
+        # before it; None between batches.
+        self._ahead: tuple[int, int] | None = None
         self._task: asyncio.Task | None = None
         self._running = False
+        self._stopped = False            # after stop() the state file belongs to the next scheduler
         # Coverage fails closed: until the first build there is none, and a
         # build that raises keeps the last good one (reload_coverage).
         self._coverage: Coverage = Coverage.unavailable("coverage not built yet")
@@ -166,6 +203,7 @@ class Scheduler:
     # -- lifecycle --
 
     async def start(self) -> None:
+        self._stopped = False
         self.reload_coverage()
         self._load_state()
         await self._reload_config()
@@ -183,6 +221,7 @@ class Scheduler:
             except asyncio.CancelledError:
                 pass
         self._save_state()
+        self._stopped = True
 
     # -- coverage and identity --
 
@@ -273,11 +312,29 @@ class Scheduler:
                                      if isinstance(v, dict)}
                 if isinstance(d.get("radar"), dict):
                     self._radar_state = d["radar"]
-                logger.info("Warning state: %d active identities restored, next seq %d, %d job run times",
-                            len(self._warning_state), self._next_seq, len(self._last_run))
+                owed = d.get("alert_list")
+                if isinstance(owed, dict):
+                    if _number(owed.get("owed_since")) and owed["owed_since"] > 0:
+                        self._list_owed_since = float(owed["owed_since"])
+                    if _number(owed.get("sent_at")) and owed["sent_at"] > 0:
+                        self._alert_list_at = float(owed["sent_at"])
+                    self._settle_list_clock(now)
+                count, hold = d.get("alerts_sent"), d.get("alerts_hold_s")
+                if (_number(count) and isinstance(count, int) and 0 <= count <= 0xFF
+                        and _number(hold) and 0 <= hold <= ALERTS_HOLD_S):
+                    self._alerts_sent = count
+                    self._alerts_hold_until = time.monotonic() + hold if hold else None
+                logger.info("Warning state: %d active identities restored, next seq %d, alert count %d, "
+                            "%d job run times", len(self._warning_state), self._next_seq, self._alerts_sent,
+                            len(self._last_run))
         except Exception as e:
             logger.warning("Ignoring warning state file: %s", e)
             self._warning_state = {}
+            self._alerts_sent, self._alerts_hold_until = 0, time.monotonic() + ALERTS_HOLD_S
+        left = self._alerts_hold_left()
+        if left:
+            logger.info("No saved alert count: lists and readings go out without one for %d min",
+                        math.ceil(left / 60))
 
     def _advert_record(self) -> dict | None:
         """When the radio last adverted, and as which key, for the next start."""
@@ -287,21 +344,58 @@ class Scheduler:
         key = self._node().get("public_key")
         return {"at": float(at), "key": key if isinstance(key, str) else ""}
 
-    def _save_state(self, next_seq: int | None = None) -> None:
+    def _alerts_hold_left(self) -> float:
+        """Seconds the alert count still stays off the air."""
+        if self._alerts_hold_until is None:
+            return 0.0
+        return max(0.0, self._alerts_hold_until - time.monotonic())
+
+    def _end_alerts_hold(self) -> None:
+        if self._alerts_hold_until is not None and not self._alerts_hold_left():
+            self._alerts_hold_until = None
+            logger.info("The alert count starts at %d", self._alerts_sent)
+
+    def _save_state(self, next_seq: int | None = None, alerts_sent: int | None = None,
+                    flush: bool = False) -> None:
+        """Write the state file. Without numbers it writes the present ones,
+        or the ones past the batch while one is on its way out (_ahead).
+        `flush` waits until the disk holds the file, so that it survives the
+        power failing. A stopped scheduler writes nothing: an answer still
+        going out through a reconnect would put its older numbers over those
+        of the scheduler that took its place."""
+        if self._stopped:
+            return
+        if self._ahead is not None:
+            ahead_seq, ahead_alerts = self._ahead
+        else:
+            ahead_seq, ahead_alerts = self._next_seq, self._alerts_sent
         try:
             _STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
             tmp = _STATE_PATH.with_suffix(".tmp")
-            seq = self._next_seq if next_seq is None else next_seq
             now = time.time()
-            state = {"warnings": self._warning_state, "next_seq": seq,
+            state = {"warnings": self._warning_state,
+                     "next_seq": ahead_seq if next_seq is None else next_seq,
+                     "alerts_sent": ahead_alerts if alerts_sent is None else alerts_sent,
+                     "alerts_hold_s": self._alerts_hold_left(),
+                     "alert_list": {"owed_since": self._list_owed_since, "sent_at": self._alert_list_at},
                      "last_run": {k: v for k, v in self._last_run.items() if v > 0},
                      "sched_sent": [t for t in self._sched_sent if now - t <= 3600],
                      "last_result": self._last_result, "radar": self._radar_state}
             advert = self._advert_record()
             if advert is not None:
                 state["advert"] = advert
-            tmp.write_text(json.dumps(state))
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(state))
+                if flush:
+                    fh.flush()
+                    os.fsync(fh.fileno())
             tmp.replace(_STATE_PATH)
+            if flush:
+                folder = os.open(_STATE_PATH.parent, os.O_RDONLY)
+                try:
+                    os.fsync(folder)
+                finally:
+                    os.close(folder)
         except Exception as e:
             logger.warning("Could not write warning state: %s", e)
 
@@ -351,6 +445,34 @@ class Scheduler:
     def _due(self, job, now: float) -> bool:
         return now >= max(self._next_due(job), self._hold_until.get(job.id, 0.0))
 
+    # -- the alert list --
+
+    def _list_due_at(self) -> float | None:
+        """When the alert list goes out for the alerts no list has followed;
+        None when there are none."""
+        if self._list_owed_since is None:
+            return None
+        return max(self._list_owed_since + LIST_AFTER_ALERT_S, self._alert_list_at + LIST_AFTER_ALERT_GAP_S,
+                   self._list_retry_at)
+
+    def _settle_list_clock(self, now: float) -> None:
+        """A time in the future (a clock set back) becomes now, for good: read
+        as now each time, it would move the due time along with the clock."""
+        if self._list_owed_since is not None:
+            self._list_owed_since = min(self._list_owed_since, now)
+        self._alert_list_at = min(self._alert_list_at, now)
+        self._list_retry_at = min(self._list_retry_at, now + LIST_RETRY_S)
+
+    async def _send_alert_list(self, ctx: ExecutorContext) -> int:
+        job = self._config.get_job("digest")
+        if job is None or not job.enabled or getattr(self._coverage, "blocked", None):
+            self._list_owed_since = None
+            return 0
+        n = await self._run(job, ctx, note=", after an alert")
+        if n:
+            self._alert_list_at = time.time()
+        return n
+
     # -- the ceiling on scheduled packets --
 
     def _sched_used(self, now: float) -> int:
@@ -368,7 +490,8 @@ class Scheduler:
         if now - self._ceiling_logged_at >= CEILING_LOG_EVERY_S:
             self._ceiling_logged_at = now
             logger.warning("Scheduled broadcasts reached their ceiling of %d packets an hour "
-                           "(MCW_SCHEDULED_PACKETS_PER_HOUR): job %s waits; life-safety warnings still go out",
+                           "(MCW_SCHEDULED_PACKETS_PER_HOUR): job %s waits; life-safety warnings and the "
+                           "alert list still go out",
                            settings.scheduled_packets_per_hour, job_id)
 
     def ceiling_status(self, now: float | None = None) -> dict:
@@ -437,6 +560,8 @@ class Scheduler:
         ctx = self.context()
         now = time.time()
         sent = 0
+        self._settle_list_clock(now)
+        self._end_alerts_hold()
         blocked = getattr(self._coverage, "blocked", None)
         if blocked and now - self._blocked_logged_at >= BLOCKED_LOG_EVERY_S:
             self._blocked_logged_at = now
@@ -447,28 +572,28 @@ class Scheduler:
             if not self._due(job, now):
                 continue
             sent += await self._run(job, ctx)
-        if ctx.cancel_sent:
-            self._digest_due_at = time.time() + DIGEST_AFTER_CANCEL_S
-        if self._digest_due_at and time.time() >= self._digest_due_at:
-            self._digest_due_at = None
-            digest = self._config.get_job("digest")
-            if digest is not None and digest.enabled:
-                sent += await self._run(digest, ctx)
+        due = self._list_due_at()
+        if settings.tx_enabled and due is not None and time.time() >= due:
+            sent += await self._send_alert_list(ctx)
         if ctx.warning_state is not self._warning_state:
             self._warning_state = ctx.warning_state
         self._save_state()
         return sent
 
-    async def _run(self, job, ctx: ExecutorContext) -> int:
+    async def _run(self, job, ctx: ExecutorContext, note: str = "") -> int:
         """Run one job under the ceiling. A job other than warnings that does
         not fit waits, without counting as run, so the next tick tries it
         again; the warnings job runs with the room left (ctx.budget) and its
-        builder holds back what does not fit."""
+        builder holds back what does not fit. The alert list goes whatever the
+        room: after an alert (`note`, which the log line carries), or when the
+        job last ran 15 minutes ago or more."""
         now = time.time()
         left = settings.scheduled_packets_per_hour - self._sched_used(now)
+        is_list = job.product == "digest"
+        exempt = is_list and (bool(note) or now - self._last_run.get(job.id, 0) >= LIST_AFTER_ALERT_GAP_S)
         if job.product == "warnings":
             ctx.budget, ctx.held_back = left, 0
-        elif left <= 0:
+        elif left <= 0 and not exempt:
             self._ceiling_hit(job.id, 1, now)
             self._waiting.setdefault(job.id, now)
             return 0
@@ -485,7 +610,7 @@ class Scheduler:
             msgs = []
         finally:
             ctx.budget = None
-        if job.product != "warnings" and len(msgs) > left:
+        if job.product != "warnings" and len(msgs) > left and not exempt:
             self._ceiling_hit(job.id, len(msgs), now)
             self._waiting.setdefault(job.id, now)
             return 0
@@ -501,6 +626,7 @@ class Scheduler:
         if job.product == "warnings" and ctx.held_back:
             self._ceiling_hit(job.id, ctx.held_back, now)
         now = time.time()
+        ran_before = self._last_run.get(job.id)
         self._last_run[job.id] = now
         self._hold_until.pop(job.id, None)
         if job.product == "radar":
@@ -516,7 +642,19 @@ class Scheduler:
                                          "reason": ctx.reason or "nothing to send"}
             logger.debug("job %s: nothing to send (%s)", job.id, ctx.reason)
             return 0
-        n, nbytes = await self.transmit(msgs, f"job {job.id} ({job.product})")
+        if is_list:
+            self._list_retry_at = now + LIST_RETRY_S
+        n, nbytes = await self.transmit(msgs, f"job {job.id} ({job.product}{note})",
+                                        owes_list=job.product == "warnings", after_alert=bool(note))
+        if is_list and not n and settings.tx_enabled:
+            # Not a run: the job is due again once the wait is over.
+            if ran_before is None:
+                self._last_run.pop(job.id, None)
+            else:
+                self._last_run[job.id] = ran_before
+            self._total_runs[job.id] -= 1
+            self._hold_until[job.id] = now + LIST_RETRY_S
+            logger.warning("The radio did not take the alert list; trying again in %d s", LIST_RETRY_S)
         self._sched_sent.extend([time.time()] * n)
         self._last_msg_count[job.id] = n
         self._last_bytes[job.id] = nbytes
@@ -547,10 +685,17 @@ class Scheduler:
         audit.record(request="(scheduled)", sender="", tile=tile, picture=picture, frame=frame,
                      packet=packet, now=now)
 
-    async def transmit(self, msgs: list[bytes], label: str, ev: dict | None = None,
-                       keep_groups: bool = False, not_before: float = 0.0) -> tuple[int, int]:
+    async def transmit(self, msgs: list[bytes | Callable[[], bytes | None]], label: str, ev: dict | None = None,
+                       keep_groups: bool = False, not_before: float = 0.0, owes_list: bool = False,
+                       after_alert: bool = False) -> tuple[int, int]:
         """Send v5 messages on the data channel with spacing. Returns
         (packets sent, bytes).
+
+        An item is a packet, or a callable that builds one when its turn on
+        the air has come: a Digest, which must name every alert that went out
+        ahead of it. None from it, or an exception, skips the item and uses no
+        number. It never returns a Warning or a Cancel: those are counted in
+        the numbers saved before the batch.
 
         One batch at a time, so a request answer and a scheduled tick never
         interleave and packets leave in seq order. The seq is stamped here,
@@ -565,7 +710,11 @@ class Scheduler:
 
         `not_before` (time.monotonic): the first packet waits for it, outside
         the lock, so an answer held back for a relayed request keeps no other
-        batch waiting (main.reply_not_before)."""
+        batch waiting (main.reply_not_before).
+
+        `owes_list`: a Warning or Cancel in this batch is a broadcast, which
+        the alert list follows. Any Digest the radio takes settles that;
+        `after_alert` says this batch is the list sent for it."""
         wait = not_before - time.monotonic()
         if wait > 0:
             await asyncio.sleep(wait)
@@ -573,15 +722,29 @@ class Scheduler:
             # Saved past the batch before it starts: killed part-way, the bot comes back ahead of
             # every number it may have put on air (apps see a gap), never behind them (apps would
             # take the next packets for late copies). The save after the batch keeps the real value.
+            # The alert count is saved the same way, and past a batch that holds an alert the file is
+            # flushed to the disk: power fails in storms.
+            alerts = sum(1 for m in msgs if _is_alert(m))
+            if alerts and owes_list and settings.tx_enabled and self._list_owed_since is None:
+                self._list_owed_since = time.time()
+                logger.info("Alert list due in %d s", round(self._list_due_at() - self._list_owed_since))
             if msgs:
-                self._save_state(next_seq=(self._next_seq + len(msgs)) & 0xFF)
+                self._ahead = ((self._next_seq + len(msgs)) & 0xFF, (self._alerts_sent + alerts) & 0xFF)
+                self._save_state(*self._ahead, flush=alerts > 0)
             sent = nbytes = 0
             groups: dict[tuple[int, int], int] = {}
-            for msg in msgs:
+            for item in msgs:
                 wait = self._last_tx + TX_SPACING - time.monotonic()
                 if wait > 0:                        # spacing holds across batches too
                     await asyncio.sleep(wait)
+                msg = self._built(item, label)
+                if msg is None:
+                    continue
                 msg = self._stamp(msg, groups, keep_groups=keep_groups)
+                # Counted before the radio call: transmit can be switched off, or this task
+                # cancelled, while the call waits and the packet is already on the air.
+                if _is_alert(msg) and settings.tx_enabled:
+                    self._alerts_sent = (self._alerts_sent + 1) & 0xFF
                 try:
                     ok = await self.radio.send_channel_data(msg, ev=ev)
                 except Exception:
@@ -594,12 +757,26 @@ class Scheduler:
                     nbytes += len(msg)
                     if not keep_groups:
                         self._remember_part(msg)
+                    if msg[3] >> 4 == v5.TYPE_DIGEST and self._list_owed_since is not None:
+                        self._list_owed_since = None
+                        if not after_alert:
+                            logger.info("Alert list no longer due: %s carried one", label)
             if msgs:
+                self._ahead = None
                 self._save_state()
             if sent:
                 activity_log.record_send(sent, nbytes)
                 logger.info("%s: %d packet(s), %d bytes", label, sent, nbytes)
             return sent, nbytes
+
+    def _built(self, item, label: str) -> bytes | None:
+        if not callable(item):
+            return item
+        try:
+            return item()
+        except Exception:
+            logger.exception("%s: could not build the message", label)
+            return None
 
     # Where a multi-packet type keeps `group`, `idx` and `total`: Text and
     # Packed text (spec 8), and the Area sweep (spec 12), which numbers itself
@@ -611,7 +788,9 @@ class Scheduler:
     def _stamp(self, msg: bytes, groups: dict[tuple[int, int], int],
                keep_groups: bool = False) -> bytes:
         """Byte 0 = the next seq. A multi-packet reply's group is the seq its
-        first packet goes out with (spec 8, 12), so it follows the restamp.
+        first packet goes out with (spec 8, 12), so it follows the restamp. A
+        Digest and an Observations batch get the alert count as their last
+        byte (spec 5).
 
         `keep_groups` leaves `group` alone: a packet resent for `>part` is the
         same packet of the same answer, and a phone reassembles by
@@ -628,6 +807,10 @@ class Scheduler:
                 if out[ii] == 0:
                     groups[key] = self._next_seq
                 out[gi] = groups.get(key, msg[gi])
+        if mtype in COUNT_CARRIERS:
+            self._end_alerts_hold()
+            if self._alerts_hold_until is None:
+                out.append(self._alerts_sent)
         return bytes(out)
 
     def _remember_part(self, msg: bytes) -> None:
@@ -656,6 +839,8 @@ class Scheduler:
             return {"job_id": job_id, "found": False}
         last_run = self._last_run.get(job_id, 0.0)
         next_due = max(self._next_due(job) or now, self._hold_until.get(job_id, 0.0))
+        if job_id == "digest" and (list_due := self._list_due_at()) is not None:
+            next_due = min(next_due, list_due)
         return {
             "job_id": job_id, "found": True, "enabled": job.enabled,
             "last_run_unix": last_run if last_run else None,
@@ -692,11 +877,13 @@ class Scheduler:
             return {"packets": [], "reason": None, "active_warnings": len(active)}
         ctx.warning_state, ctx.radar_state = {}, {}
         try:
-            msgs = self.executor.run_job(job, ctx)
+            msgs = [m() if callable(m) else m for m in self.executor.run_job(job, ctx)]
         except Exception as exc:
             logger.exception("preview of job %s", job.id)
             return {"packets": [], "reason": f"the bot could not build it: {exc}"}
-        return {"packets": [len(m) for m in msgs], "reason": None if msgs else (ctx.reason or "nothing to send"),
+        count = 0 if self._alerts_hold_left() else 1         # the alert count, a byte _stamp adds
+        return {"packets": [len(m) + (count if m[3] >> 4 in COUNT_CARRIERS else 0) for m in msgs],
+                "reason": None if msgs else (ctx.reason or "nothing to send"),
                 "note": ctx.note, "radar": ctx.radar_info}
 
     def job_packets_per_hour(self, job) -> float:

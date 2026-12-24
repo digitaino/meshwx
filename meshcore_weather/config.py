@@ -327,8 +327,8 @@ class Settings(BaseSettings):
     coverage: str = ""
     # Ceiling on what the scheduled jobs put on the air, every job together
     # (schedule/scheduler.py). Tornado, severe thunderstorm, flash flood and
-    # extreme wind warnings and their one repeat always go out and count;
-    # past the ceiling everything else waits for the hour to free up.
+    # extreme wind warnings, their one repeat and the alert list always go out
+    # and count; past the ceiling everything else waits for the hour to free up.
     scheduled_packets_per_hour: int = 120
 
     # Local web portal. No login: 127.0.0.1 and an SSH tunnel, or a LAN

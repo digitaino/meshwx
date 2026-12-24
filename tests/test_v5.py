@@ -80,11 +80,12 @@ def reencode(d: dict) -> bytes:
                 for e in d["entries"]
             ],
             source=d["source"],
+            alerts_sent=d.get("alerts_sent"),
         )
     if name == "observations":
         return v5.encode_obs(
             seq, bot, ts_min=d["ts_min"], stations=d["stations"],
-            source=d["source"],
+            source=d["source"], alerts_sent=d.get("alerts_sent"),
         )
     if name == "forecast":
         return v5.encode_forecast(
@@ -705,6 +706,40 @@ def test_obs_truncated_age_block_raises():
         v5.decode(data[:-1])
 
 
+# -- The alert count (spec 5, 6) ---------------------------------------------
+
+
+@pytest.mark.parametrize("n", [0, 3, 25])
+def test_the_alert_count_follows_the_entries_of_a_digest(n):
+    entries = [(3, 1, i, NOW + 10) for i in range(n)]
+    plain = v5.encode_digest(1, BOT, now_min=NOW, feed_health=0, entries=entries)
+    data = v5.encode_digest(1, BOT, now_min=NOW, feed_health=0, entries=entries, alerts_sent=200)
+    assert data == plain + bytes([200]) and len(data) == 11 + 6 * n <= v5.MAX_DATA
+    out = v5.decode(data)
+    assert reencode(out) == data
+    assert list(out)[-1] == "alerts_sent" and out["alerts_sent"] == 200
+    assert v5.decode(plain) == {k: v for k, v in out.items() if k != "alerts_sent"}
+    assert v5.decode(data + b"\x07") == out                 # what follows the count is ignored
+
+
+@pytest.mark.parametrize("n,ages", [(1, True), (3, True), (12, True), (1, False), (13, False)])
+def test_the_alert_count_follows_the_ages_or_the_stations(n, ages):
+    stations = [_station(station=200 + i, age_min=10 if ages else None) for i in range(n)]
+    plain = v5.encode_obs(1, BOT, ts_min=NOW, stations=stations)
+    data = v5.encode_obs(1, BOT, ts_min=NOW, stations=stations, alerts_sent=0)
+    assert data == plain + b"\x00" and len(data) == 10 + 11 * n + ((n + 1) // 2 if ages else 0) <= v5.MAX_SEND
+    out = roundtrip(data)
+    assert out["alerts_sent"] == 0                          # 0 is a count
+    assert "alerts_sent" not in v5.decode(plain)            # absent is no key
+    assert v5.decode(plain) == {k: v for k, v in out.items() if k != "alerts_sent"}
+    assert v5.decode(data + b"\x07") == out
+
+
+def test_the_alert_count_is_one_byte():
+    with pytest.raises(ValueError, match="alerts_sent"):
+        v5.encode_digest(1, BOT, now_min=NOW, feed_health=0, entries=[], alerts_sent=256)
+
+
 # ---------------------------------------------------------------------------
 # Forecast
 # ---------------------------------------------------------------------------
@@ -1232,7 +1267,7 @@ def test_protocol_json_v5_block():
 
     with open(PROTOCOL_PATH, encoding="utf-8") as fh:
         proto = json.load(fh)
-    assert proto["version"] == 18
+    assert proto["version"] == 19
     assert "docs/MeshWX_v5_Spec.md" in proto["v5"]["notes"]
     # A warning's start, two bytes after the issue time.
     assert proto["v5"]["record_sizes"]["warning_begins"] == 2

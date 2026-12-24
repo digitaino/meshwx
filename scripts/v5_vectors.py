@@ -794,8 +794,9 @@ def build_vectors(index: dict) -> list:
         "pictures taken at 23:53 and 23:38 UTC, which this app already holds (newest first)",
     )
 
-    # 12. Packed text.
-    return vectors + packed_vectors()
+    # 12. Packed text, then the alert count.
+    vectors += packed_vectors()
+    return vectors + count_vectors(vectors)
 
 
 # A made-up discussion, longer than four packed chunks hold.
@@ -909,6 +910,28 @@ def packed_vectors() -> list:
         v5.SOURCE_MIXED,
     )
     return vectors
+
+
+def count_vectors(vectors: list) -> list:
+    """The alert count (spec 5, 6): the byte after the last field of a Digest
+    and of Observations, on the bytes of vectors above."""
+    held = {v["name"]: bytes.fromhex(v["hex"]) for v in vectors}
+    empty = v5.encode_digest(21, BOT, now_min=NOW_MIN, feed_health=7, entries=[])
+    cases = [
+        ("digest_three_entries_alerts_sent", held["digest_three_entries"], 37,
+         "the byte after the entries: 37 Warnings and Cancels sent before this packet"),
+        ("digest_empty_alerts_sent", empty, 255,
+         "no entries: the byte at offset 10 is the count, not an entry"),
+        ("observations_three_stations_alerts_sent", held["observations_three_stations"], 128,
+         "without ages the count follows the stations"),
+        ("observations_three_stations_ages_alerts_sent", held["observations_three_stations_ages"], 0,
+         "with ages it follows the age nibbles; 0 is a count, not a missing one"),
+    ]
+    out = []
+    for name, base, count, note in cases:
+        data = base + bytes([count])
+        out.append({"name": name, "hex": data.hex(), "decoded": v5.decode(data), "note": note})
+    return out
 
 
 def append_vectors(index: dict) -> None:

@@ -363,11 +363,12 @@ MAX_TOKEN_BYTES = 24
 MIN_POLYGON_VERTICES = 3
 MAX_POLYGON_VERTICES = 30
 MAX_AREA_RUNS = 30
-# 10 + 6 x 25 = 160: the one message allowed past MAX_SEND. An app reads a
-# digest of exactly 25 entries as "may have been cut" and keeps the warnings
-# past its end; cut at 24, a released app would read the cut list as whole
-# and drop warnings that are still active. So a full digest stays at 25 until
-# the apps read 24 as full, and only CoreScope can confirm it was carried.
+# 10 + 6 x 25 = 160, 161 with the alert count: the one message allowed past
+# MAX_SEND. An app reads a digest of exactly 25 entries as "may have been cut"
+# and keeps the warnings past its end; cut at 24, a released app would read
+# the cut list as whole and drop warnings that are still active. So a full
+# digest stays at 25 until the apps read 24 as full, and only CoreScope can
+# confirm it was carried.
 MAX_DIGEST_ENTRIES = 25
 # 9 + 11 x 13 = 152; a 14th station would make 163.
 MAX_STATIONS = 13
@@ -897,6 +898,7 @@ def encode_digest(
     feed_health: int,
     entries: "list[tuple[int, int, int, int]]",
     source: int = SOURCE_UNSTATED,
+    alerts_sent: "int | None" = None,
 ) -> bytes:
     """Encode a Digest.
 
@@ -907,6 +909,9 @@ def encode_digest(
     ``source`` describes the whole list, which is aggregated from many
     products: ``SOURCE_MIXED`` when they did not all arrive the same way
     (spec 2.3).
+
+    ``alerts_sent`` is the alert count (spec 5): one byte after the entries,
+    left off when None.
     """
     if len(entries) > MAX_DIGEST_ENTRIES:
         raise ValueError(
@@ -930,6 +935,8 @@ def encode_digest(
             _u16(etn, "etn"),
             rel,
         )
+    if alerts_sent is not None:
+        out.append(_u8(alerts_sent, "alerts_sent"))
     return _check_size(bytes(out), "digest", MAX_DATA)
 
 
@@ -958,6 +965,9 @@ def _decode_digest(data: bytes, hdr: Header) -> dict:
         entries=entries,
         source=unpack_source(hdr.flags),
     )
+    # The alert count, there when the packet is long enough to hold it.
+    if len(data) > off:
+        out["alerts_sent"] = data[off]
     return out
 
 
@@ -1013,6 +1023,7 @@ def encode_obs(
     ts_min: int,
     stations: "list[dict]",
     source: int = SOURCE_UNSTATED,
+    alerts_sent: "int | None" = None,
 ) -> bytes:
     """Encode an Observations batch (1..13 stations, 11 bytes each).
 
@@ -1026,6 +1037,9 @@ def encode_obs(
 
     ``source`` describes the batch, which is aggregated from many products:
     ``SOURCE_MIXED`` when they did not all arrive the same way (spec 2.3).
+
+    ``alerts_sent`` is the alert count (spec 5): one byte after the ages, or
+    after the stations when there are none; left off when None.
     """
     n = len(stations)
     if not (1 <= n <= MAX_STATIONS):
@@ -1072,6 +1086,8 @@ def encode_obs(
         )
     if all(known):
         out += _encode_ages(ages)
+    if alerts_sent is not None:
+        out.append(_u8(alerts_sent, "alerts_sent"))
     return _check_size(bytes(out), "observations")
 
 
@@ -1082,9 +1098,11 @@ def _decode_obs(data: bytes, hdr: Header) -> dict:
 
     # The age nibbles sit after the station records.
     ages: "list[int | None]" = [None] * n
+    end = 9 + 11 * n
     if hdr.flags & FLAG_OBS_AGES:
-        base = 9 + 11 * n
-        _need(data, base + (n + 1) // 2, "observation ages")
+        base = end
+        end += (n + 1) // 2
+        _need(data, end, "observation ages")
         for i in range(n):
             byte = data[base + i // 2]
             ages[i] = ((byte >> 4) if i % 2 else (byte & 0x0F)) * OBS_AGE_STEP_MIN
@@ -1131,6 +1149,9 @@ def _decode_obs(data: bytes, hdr: Header) -> dict:
         )
     out = hdr.as_dict()
     out.update(ts_min=ts, stations=stations, source=unpack_source(hdr.flags))
+    # The alert count, there when the packet is long enough to hold it.
+    if len(data) > end:
+        out["alerts_sent"] = data[end]
     return out
 
 

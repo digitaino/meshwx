@@ -116,9 +116,9 @@ async def test_a_digest_turned_off_stays_off_after_a_cancel(monkeypatch, tmp_pat
     for j in sched.current_config().jobs:
         sched._last_run[j.id] = time.time()                 # nothing due on its own
     sched.current_config().get_job("digest").enabled = False
-    sched._digest_due_at = time.time() - 1                  # a cancel went out a minute ago
+    sched._list_owed_since = time.time() - 400              # a cancel went out over five minutes ago
     await sched.tick()
-    assert not sent
+    assert not sent and sched._list_owed_since is None
 
 
 def test_preview_builds_without_sending_or_moving_warning_state(monkeypatch, tmp_path, cfg_path):

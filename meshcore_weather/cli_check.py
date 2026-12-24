@@ -230,7 +230,7 @@ def check_radio_settings(r: Report) -> None:
         r.add(OK, "Region", f"{settings.radio_region.upper()}: {band[0]:g}-{band[1]:g} MHz; other frequencies "
                             "are refused")
     r.add(OK, "Ceiling", f"{settings.scheduled_packets_per_hour} scheduled packets an hour "
-                         "(MCW_SCHEDULED_PACKETS_PER_HOUR); life-safety warnings always go")
+                         "(MCW_SCHEDULED_PACKETS_PER_HOUR); life-safety warnings and the alert list always go")
     if settings.reply_mode == "channel":
         r.add(WARN, "Reply mode", "channel: every reply floods the mesh. Where meshes overlap, dm is kinder")
     else:

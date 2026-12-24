@@ -1576,5 +1576,185 @@
       "source": 3
     },
     "note": "characters the table has no token for, as ESCAPE + 8 bits for each of their UTF-8 bytes (3 for the first mark, 2 for the others). The tag is 0, 0: no Request is behind this answer"
+  },
+  {
+    "name": "digest_three_entries_alerts_sent",
+    "hex": "147a4c309c13c701070303232a002d0018230700380403232b00140025",
+    "decoded": {
+      "seq": 20,
+      "bot": 19578,
+      "type": 3,
+      "name": "digest",
+      "flags": 0,
+      "now_min": 29823900,
+      "feed_health": 7,
+      "entries": [
+        {
+          "event": 3,
+          "office": 35,
+          "etn": 42,
+          "expires_rel": 45,
+          "expires_min": 29823945
+        },
+        {
+          "event": 24,
+          "office": 35,
+          "etn": 7,
+          "expires_rel": 1080,
+          "expires_min": 29824980
+        },
+        {
+          "event": 3,
+          "office": 35,
+          "etn": 43,
+          "expires_rel": 20,
+          "expires_min": 29823920
+        }
+      ],
+      "source": 0,
+      "alerts_sent": 37
+    },
+    "note": "the byte after the entries: 37 Warnings and Cancels sent before this packet"
+  },
+  {
+    "name": "digest_empty_alerts_sent",
+    "hex": "157a4c309c13c7010700ff",
+    "decoded": {
+      "seq": 21,
+      "bot": 19578,
+      "type": 3,
+      "name": "digest",
+      "flags": 0,
+      "now_min": 29823900,
+      "feed_health": 7,
+      "entries": [],
+      "source": 0,
+      "alerts_sent": 255
+    },
+    "note": "no entries: the byte at offset 10 is the count, not an entry"
+  },
+  {
+    "name": "observations_three_stations_alerts_sent",
+    "hex": "157a4c409513c70103ca005848730c150a5c3b075c0354460100000a5fff00d0038080daff00ffffff0080",
+    "decoded": {
+      "seq": 21,
+      "bot": 19578,
+      "type": 4,
+      "name": "observations",
+      "flags": 0,
+      "ts_min": 29823893,
+      "stations": [
+        {
+          "station": 202,
+          "temp_f": 88,
+          "dewpoint_f": 72,
+          "wind_dir_deg": 157.5,
+          "wind_dir": "SSE",
+          "sky": 3,
+          "wind_mph": 12,
+          "gust_mph": 21,
+          "visibility_mi": 10,
+          "pressure_inhg": 29.92,
+          "humidity_pct": 59,
+          "feels_delta_f": 7,
+          "age_min": null
+        },
+        {
+          "station": 860,
+          "temp_f": 84,
+          "dewpoint_f": 70,
+          "wind_dir_deg": 0.0,
+          "wind_dir": "N",
+          "sky": 1,
+          "wind_mph": 0,
+          "gust_mph": 0,
+          "visibility_mi": 10,
+          "pressure_inhg": 29.95,
+          "humidity_pct": null,
+          "feels_delta_f": 0,
+          "age_min": null
+        },
+        {
+          "station": 976,
+          "temp_f": null,
+          "dewpoint_f": null,
+          "wind_dir_deg": 292.5,
+          "wind_dir": "WNW",
+          "sky": 10,
+          "wind_mph": null,
+          "gust_mph": 0,
+          "visibility_mi": null,
+          "pressure_inhg": null,
+          "humidity_pct": null,
+          "feels_delta_f": 0,
+          "age_min": null
+        }
+      ],
+      "source": 0,
+      "alerts_sent": 128
+    },
+    "note": "without ages the count follows the stations"
+  },
+  {
+    "name": "observations_three_stations_ages_alerts_sent",
+    "hex": "1d7a4c419513c70103ca005848730c150a5c3b075c0354460100000a5fff00d0038080daff00ffffff00200b00",
+    "decoded": {
+      "seq": 29,
+      "bot": 19578,
+      "type": 4,
+      "name": "observations",
+      "flags": 1,
+      "ts_min": 29823893,
+      "stations": [
+        {
+          "station": 202,
+          "temp_f": 88,
+          "dewpoint_f": 72,
+          "wind_dir_deg": 157.5,
+          "wind_dir": "SSE",
+          "sky": 3,
+          "wind_mph": 12,
+          "gust_mph": 21,
+          "visibility_mi": 10,
+          "pressure_inhg": 29.92,
+          "humidity_pct": 59,
+          "feels_delta_f": 7,
+          "age_min": 0
+        },
+        {
+          "station": 860,
+          "temp_f": 84,
+          "dewpoint_f": 70,
+          "wind_dir_deg": 0.0,
+          "wind_dir": "N",
+          "sky": 1,
+          "wind_mph": 0,
+          "gust_mph": 0,
+          "visibility_mi": 10,
+          "pressure_inhg": 29.95,
+          "humidity_pct": null,
+          "feels_delta_f": 0,
+          "age_min": 20
+        },
+        {
+          "station": 976,
+          "temp_f": null,
+          "dewpoint_f": null,
+          "wind_dir_deg": 292.5,
+          "wind_dir": "WNW",
+          "sky": 10,
+          "wind_mph": null,
+          "gust_mph": 0,
+          "visibility_mi": null,
+          "pressure_inhg": null,
+          "humidity_pct": null,
+          "feels_delta_f": 0,
+          "age_min": 110
+        }
+      ],
+      "source": 0,
+      "alerts_sent": 0
+    },
+    "note": "with ages it follows the age nibbles; 0 is a count, not a missing one"
   }
 ]

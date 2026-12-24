@@ -203,7 +203,7 @@ async def run_due_jobs(request: Request) -> JSONResponse:
 # (schedule/executor.py). Every PRODUCT_TYPES entry must appear here.
 PRODUCT_INFO = {
     "warnings":     {"label": "Warnings",      "desc": "Every active warning in coverage, sent when it appears or materially changes, with cancels; life-safety warnings once more about two minutes later", "locations": ["coverage"]},
-    "digest":       {"label": "Digest",        "desc": "The list of active warnings and their expiry, so apps can recover what they missed", "locations": ["coverage"]},
+    "digest":       {"label": "Digest",        "desc": "The list of active warnings and their expiry, so apps can recover what they missed; also five minutes after a warning or cancel, at most every 15 minutes", "locations": ["coverage"]},
     "observations": {"label": "Observations",  "desc": "Current conditions for the stations around home in one packet, or one station", "locations": ["coverage", "station"]},
     "forecast":     {"label": "Forecast",      "desc": "Seven-day point forecast for home or another place", "locations": ["city", "pfm_point", "coverage"]},
     "coverage":     {"label": "Coverage",      "desc": "What this bot covers: centre, radius, NWS offices and zones, so apps never guess its area", "locations": ["coverage"]},
