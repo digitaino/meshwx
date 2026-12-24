@@ -764,6 +764,69 @@ def _roundup_city(text: str) -> str:
     return re.sub(r"^\W+", "", text)[:14].rstrip(" *").upper()
 
 
+_UGC_LINE_RE = re.compile(r"^[A-Z]{2}[CZ]\d{3}[->]")
+_UGC_STATE_RE = re.compile(r"(?:^|-)([A-Z]{2})[CZ](?=\d{3})")
+# Headings over tables of places outside the office's own state.
+_ELSEWHERE_RE = re.compile(
+    r"\b(?:ELSEWHERE|NATIONAL(?! WEATHER SERVICE)|INTERNATIONAL|NEARBY STATES|UNITED STATES|NEWS MEDIA"
+    r"|REGIONAL REPORTS|ACROSS THE REGION|SURROUNDING|OTHER REPORTS|CANADA|ALBERTA|SASKATCHEWAN"
+    r"|MANITOBA|ONTARIO|QUEBEC|BRITISH COLUMBIA|NEW BRUNSWICK)\b")
+# State codes that are not also words of a heading ("IN OUR AREA", "OR", "ME").
+_PLAIN_STATE_CODES = frozenset(
+    "NC SC ND SD NM NJ NH NY NV TX TN KS KY WV WY WI VT UT FL AZ CT MN RI".split())
+
+
+def _is_roundup_heading(up: str) -> bool:
+    """Whether a roundup line outside a zone block reads as a heading: words
+    and no figures, and not the office's own title lines."""
+    return bool(up) and not any(ch.isdigit() for ch in up) and not any(
+        word in up for word in ("N/A", "AVBL", "MISG", "SKY/WX", "NATIONAL WEATHER SERVICE")) and (
+        "ROUNDUP" not in up or "NEWS MEDIA" in up)
+
+
+def _heading_states(up: str) -> set[str]:
+    """The states a roundup heading names: by name ("REST OF SOUTH CAROLINA"),
+    by code where the code is no word ("EASTERN SC"), or in a list
+    ("WY/CO/ID/WA/OR", "Dakotas/MN"). A river, valley, bay or lake named for a
+    state is not the state."""
+    text = re.sub(r"\bKANSAS CITY\b|\bLAKE MICHIGAN\b", " ", up)
+    named: set[str] = set()
+    for name, abbr in _STATE_NAMES.items():
+        if re.search(rf"\b{name}\b(?! (?:VALLEY|RIVER|BAY|DELTA)\b)", text):
+            named.add(abbr)
+    if "WV" in named and not re.search(r"(?<!WEST )\bVIRGINIA\b", text):
+        named.discard("VA")
+    if re.search(r"\bDAKOTAS\b", text):
+        named |= {"ND", "SD"}
+    codes = set(_STATE_NAMES.values())
+    words = re.findall(r"[A-Z]+", text)
+    named |= {w for w in words if w in _PLAIN_STATE_CODES}
+    for run in re.findall(r"[A-Z]+(?:/[A-Z]+)+", text):
+        parts = run.split("/")
+        if sum(part in codes for part in parts) >= 2 or (len(parts) == 2 and "DAKOTAS" in parts):
+            named |= {part for part in parts if part in codes}
+    return named
+
+
+def _heading_is_ours(up: str, state: str) -> bool | None:
+    """Whether the table under a roundup heading holds `state`'s places: True
+    or False when the heading says, None when it does not."""
+    named = _heading_states(up)
+    if named:
+        return state in named
+    return False if _ELSEWHERE_RE.search(up) else None
+
+
+def _row_names_another_state(up: str, state: str) -> bool:
+    """"HONOLULU, HI   MOSUNNY", "LAS VEGAS NV   PTCLDY": a row whose CITY
+    column ends in another state's code. Without the comma only a code that is
+    no word counts."""
+    found = re.search(r"(,\s*|\s)([A-Z]{2})$", re.sub(r"^\W+", "", up)[:15].rstrip(" *"))
+    if not found or found[2] == state or found[2] not in _STATE_NAMES.values():
+        return False
+    return "," in found[1] or found[2] in _PLAIN_STATE_CODES
+
+
 @dataclass
 class RainObs:
     zone: str
@@ -819,25 +882,41 @@ def rain_for(store: WeatherStore, loc: dict | None = None, state: str | None = N
             break
         in_table = False
         section_ok = True
+        zoned = False                         # a zone line heads this block
         column = 0                            # where SKY/WX starts
         for line in prod.raw_text.splitlines():
             s = line.strip()
-            if s.startswith("...") and s.endswith("..."):
-                # "...OTHER LOCATIONS IN NEW MEXICO..." — a roundup filed under
-                # one state often carries a neighbour's stations too.
-                named = {abbr for name, abbr in _STATE_NAMES.items() if name in s.upper()}
-                section_ok = (state in named) if named else True
+            up = s.upper()
+            if s.startswith("$$"):
+                in_table, zoned, section_ok = False, False, True
                 continue
+            if _UGC_LINE_RE.match(s):
+                # "WAZ026-027-230200-" in a roundup filed under Oregon: the
+                # zone line says whose stations follow.
+                zoned, in_table = True, False
+                section_ok = state in _UGC_STATE_RE.findall(s)
+                continue
+            wrapped = s.startswith("...") and s.endswith("...")
+            if wrapped or (not zoned and _is_roundup_heading(up)):
+                # "...OTHER LOCATIONS IN NEW MEXICO...", "ELSEWHERE ACROSS THE
+                # WESTERN UNITED STATES AND MEXICO", "Regional Reports...WY/CO":
+                # a roundup filed under one state often carries a neighbour's
+                # stations, and the nation's, too.
+                ours = _heading_is_ours(up, state)
+                if ours is False:
+                    section_ok = in_table = False
+                elif ours or wrapped or not in_table:
+                    section_ok = True
+                if wrapped or not in_table:
+                    continue
             if "SKY/WX" in s and "TMP" in s:
                 in_table = section_ok
                 column = line.index("SKY/WX")
                 continue
             if not in_table or not s:
                 continue
-            if s.startswith("$$"):
-                in_table = False
+            if _row_names_another_state(up, state):
                 continue
-            up = s.upper()
             # The words first: most rows have none, and the pattern is slow.
             row = _RAIN_ROW_RE.match(s) if any(word in up for word in _RAIN_WORDS) else None
             city = _roundup_city(s if row is None else row["city"])

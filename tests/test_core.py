@@ -497,3 +497,51 @@ def test_non_thunderstorm_wind_damage_is_wind_damage():
     sr = SimpleNamespace(entries=[{"event": e, "location": "Billings", "mag": "", "state": "MT"} for e in events])
     assert render_text.storm_reports("in MT", sr, state="MT") == (
         "4 storm reports in MT: Wind Dmg Billings x2; Wind Billings; T-Wind Billings")
+
+
+def test_rain_leaves_out_the_places_a_roundup_lists_from_other_states():
+    """A roundup filed under one state carries neighbours' zones, regional and
+    national tables, and rows that name their state (Los Angeles lists
+    Honolulu). None of them is rain in the state asked."""
+    from meshcore_weather.core import render_text, services
+    head = "CITY           SKY/WX    TMP DP  RH WIND       PRES   REMARKS\n"
+    text = ("ASUS46 KLOX 231800\nRWRLOX\nSOUTHERN CALIFORNIA WEATHER ROUNDUP\n"
+            "NATIONAL WEATHER SERVICE LOS ANGELES/OXNARD CA\n\n"
+            "CAZ041-087-231900-\nLOS ANGELES COUNTY COAST\n\n" + head +
+            "LONG BEACH     LGT RAIN  58  55  90 S6        29.95F\n$$\n\n"
+            "NVZ020-231900-\nLAS VEGAS VALLEY\n\n" + head +
+            "HENDERSON      RAIN      48  44  86 N5        30.05R\n$$\n\n"
+            "NORTH SAN DIEGO COUNTY\n\n" + head +
+            "OCEANSIDE      RAIN      57  55  93 S7        29.96F\n$$\n\n"
+            "ELSEWHERE ACROSS THE WESTERN UNITED STATES AND MEXICO\n\n" + head +
+            "PORTLAND, OR   RAIN      41  38  89 E8        30.28S\n"
+            "SEATTLE        LGT RAIN  36  31  82 CALM      30.25R\n$$\n\n"
+            "REGIONAL REPORTS\n\n" + head +
+            "TIJUANA        DRIZZLE   55  54  96 W9        30.08R\n$$\n\n"
+            "Regional Reports...WY/CO/ID/WA/OR\n\n" + head +
+            "BOISE          RAIN      38  35  89 N8        30.13R\n$$\n\n"
+            "...OTHER LOCATIONS IN CALIFORNIA...\n\n" + head +
+            "HONOLULU, HI   HVY RAIN  78  70  76 E17       30.02F\n"
+            "LAS VEGAS NV   TSTM      48  40  74 N20       30.05R\n"
+            "BISHOP         TSTM      40  33  76 N9        30.11R\n$$\n")
+    now = datetime.now(timezone.utc)
+    store = WeatherStore()
+    store.ingest([{"filename": f"A_ASUS46KLOX231800_C_KWIN_{now:%Y%m%d%H%M%S}_000001-3-RWRLOXCA.TXT",
+                   "raw_text": text.replace("\n", "\r\r\n")}])
+    reply = render_text.rain("in CA", services.rain_for(store, state="CA"))
+    assert reply == "Rain in CA (3): Long Beach lgt rain 58F; Oceanside rain 57F; Bishop tstm 40F"
+
+
+def test_a_roundup_heading_names_states_by_name_code_or_list():
+    from meshcore_weather.core.services import _heading_is_ours as ours
+    assert ours("...OTHER LOCATIONS IN NEW MEXICO...", "TX") is False
+    assert ours("...IN SOUTHWEST TEXAS AND SOUTHEAST NEW MEXICO...", "TX") is True
+    assert ours(".........EASTERN SC.........", "NC") is False
+    assert ours("REGIONAL REPORTS...DAKOTAS/MN", "MT") is False
+    assert ours("*****  WEATHER ELSEWHERE ACROSS MINNESOTA  *****", "MN") is True
+    assert ours("*****  SOME NATIONAL WEATHER *****", "ND") is False
+    assert ours("_____REGIONAL QUEBEC LOCATIONS_____", "VT") is False
+    assert ours("WEATHER FOR THE TENNESSEE VALLEY", "AL") is None      # a valley, not the state
+    assert ours("...KANSAS CITY METRO...", "MO") is None
+    assert ours("*****  OTHER AIRPORT OBSERVATIONS IN OUR AREA  *****", "ND") is None   # "IN" is a word
+    assert ours("EASTERN WEST VIRGINIA", "VA") is False
