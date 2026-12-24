@@ -725,14 +725,43 @@ def station_taf(store: WeatherStore, icao: str, max_age_h: int = 30) -> str | No
 _RAIN_WORDS = ("RAIN", "DRIZZLE", "DRZL", "SHOWER", "TSTM", "TSTORM", "T-STORM")
 # A roundup row with rain in its SKY/WX column: the city, the whole phrase and
 # the temperature after it ("MARATHON       LGT RAIN  77  70  79 E10"). Columns
-# drift and run together ("WaycrossLGT RAIN  66", "LGT RAIN72"), so the phrase
-# is found by its words, before any number but a city's own ("RUCKER HELI 3",
-# "KNOX CITY 3NW"). "DRZL/FOG" is drizzle. Snow, flurries and mixed
-# precipitation are not rain.
+# drift and run together ("WaycrossLGT RAIN  66", "LGT RAIN72", "LGTRAIN"), so
+# the phrase is found by its words, before any number but a city's own
+# ("RUCKER HELI 3", "KNOX CITY 3NW"). "DRZL/FOG" is drizzle. Snow, flurries and
+# mixed precipitation are not rain.
 _RAIN_ROW_RE = re.compile(
     r"^\W*(?P<city>(?:\D|(?<=\s)\d(?=(?:[NSEW]{1,3})?\s))*?)[*\s]*"
-    r"(?P<wx>(?:(?:LGT|HVY|FRZ)\s)?(?:RAIN|DRIZZLE|DRZL|SHOWERS?|TSTORM|T-STORM|TSTM))(?:/FOG)?"
+    r"(?P<wx>(?:(?:LGT|HVY|FRZ)\s?)?(?:RAIN|DRIZZLE|DRZL|SHOWERS?|TSTORM|T-STORM|TSTM))(?:/FOG)?"
     r"(?:\s*(?P<temp>-?\d{1,3})(?!\d)|\s{2,}|\s*N/A|\s*$)", re.IGNORECASE)
+
+
+# How much older than the state's newest roundup a row may be. Offices issue
+# hourly, now and then every two hours.
+RAIN_ROW_MAX = timedelta(minutes=OBS_MAX_AGE_MIN)
+
+
+def _station_silent(line: str, column: int) -> bool:
+    """Whether a roundup row carries no report: "NOT AVBL", or neither weather
+    nor temperature. The SKY/WX column starts at `column`. "N/A" there with a
+    temperature after it is how many automatic stations report no rain."""
+    row = line.upper()
+    if "NOT AVBL" in row:
+        return True
+    at = row.find("N/A")
+    # The weather's own "N/A" drifts a few places; the temperature's is 9 on.
+    if 0 <= at < column + 6:
+        rest = row[at + 3:]
+    elif not row[column:column + 9].strip():
+        rest = row[column:]
+    else:
+        return False
+    return not re.match(r"\s*-?\d", rest)
+
+
+def _roundup_city(text: str) -> str:
+    """The city of a roundup row, or of a name already cut from one, by the
+    width of the CITY column: the key that says two rows are the same place."""
+    return re.sub(r"^\W+", "", text)[:14].rstrip(" *").upper()
 
 
 @dataclass
@@ -764,7 +793,14 @@ _STATE_NAMES = {
 def rain_for(store: WeatherStore, loc: dict | None = None, state: str | None = None) -> RainObs | None:
     """Cities in the RWR roundups currently reporting rain (drizzle, showers,
     thunderstorms and freezing rain included, snow not), for the location's
-    state (or an explicit state)."""
+    state (or an explicit state).
+
+    Each city by its newest row, so rain that has stopped is not reported from
+    an older roundup. The newest roundup alone is not enough: one office sends
+    several, each with its own cities. A silent station's row is no report, so
+    an older row stands for that city, as it does for one the newer roundups
+    leave out. Only roundups within `RAIN_ROW_MAX` of the newest are read, so
+    that neither keeps old rain."""
     if state is None:
         zones = (loc or {}).get("zones") or []
         if not zones:
@@ -775,11 +811,15 @@ def rain_for(store: WeatherStore, loc: dict | None = None, state: str | None = N
         zone = f"{state}Z000"
     rainy: list[dict] = []
     seen: set[str] = set()
-    for prod in store._products.values():
-        if prod.product_type != "RWR" or prod.state != state:
-            continue
+    reported: set[str] = set()                # cities whose newest report has been read
+    roundups = [p for p in store._products.values() if p.product_type == "RWR" and p.state == state]
+    roundups.sort(key=lambda p: p.timestamp, reverse=True)
+    for prod in roundups:
+        if roundups[0].timestamp - prod.timestamp > RAIN_ROW_MAX:
+            break
         in_table = False
         section_ok = True
+        column = 0                            # where SKY/WX starts
         for line in prod.raw_text.splitlines():
             s = line.strip()
             if s.startswith("...") and s.endswith("..."):
@@ -790,6 +830,7 @@ def rain_for(store: WeatherStore, loc: dict | None = None, state: str | None = N
                 continue
             if "SKY/WX" in s and "TMP" in s:
                 in_table = section_ok
+                column = line.index("SKY/WX")
                 continue
             if not in_table or not s:
                 continue
@@ -799,12 +840,19 @@ def rain_for(store: WeatherStore, loc: dict | None = None, state: str | None = N
             up = s.upper()
             # The words first: most rows have none, and the pattern is slow.
             row = _RAIN_ROW_RE.match(s) if any(word in up for word in _RAIN_WORDS) else None
+            city = _roundup_city(s if row is None else row["city"])
+            if city in reported:
+                continue
+            if row is None and _station_silent(line, column):
+                continue
+            reported.add(city)
             if row is None:
                 continue
             name = place_name(row["city"]).strip()
             if not name or name in seen:
                 continue
             seen.add(name)
-            rainy.append({"name": name, "state": state, "rain_text": " ".join(row["wx"].split()),
+            rainy.append({"name": name, "state": state,
+                          "rain_text": re.sub(r"(?i)^(LGT|HVY|FRZ)\s*", r"\1 ", row["wx"]),
                           "temp_f": None if row["temp"] is None else int(row["temp"])})
     return RainObs(zone=zone, state=state, cities=rainy) if rainy else None

@@ -523,8 +523,9 @@ class AppResponder:
                     keep = {ugc}
                 if not active:
                     return [b.not_available(seq.next(), bot, "w", v5.REASON_NO_DATA)]
+            # The Digest breaks ties in the order it is given: newest start first.
             active.sort(key=lambda w: w.get("onset_unix_min") or 0, reverse=True)
-            out = [m for w in active[:MAX_WARNINGS_PER_REQUEST]
+            out = [m for w in sorted(active, key=b.answer_rank)[:MAX_WARNINGS_PER_REQUEST]
                    if (m := b.warning_message(seq.next(), bot, w, update=True, keep=keep))]
             if not arg:
                 out.append(b.digest_message(seq.next(), bot, active,

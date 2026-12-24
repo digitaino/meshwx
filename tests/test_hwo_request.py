@@ -133,7 +133,8 @@ $$
 def _held(text: str = SEGMENTS, awips: str = "HWOAKQVA") -> WeatherStore:
     """The outlook as the dish delivers it, with its CR CR LF line ends."""
     store = WeatherStore()
-    store.ingest([{"filename": f"A_FLUS41KAKQ231938_C_KWIN_20261223193831_291478-1-{awips}.TXT",
+    received = datetime.now(timezone.utc)          # the store drops old products
+    store.ingest([{"filename": f"A_FLUS41KAKQ231938_C_KWIN_{received:%Y%m%d%H%M%S}_291478-1-{awips}.TXT",
                    "raw_text": text.replace("\n", "\r\r\n")}])
     return store
 

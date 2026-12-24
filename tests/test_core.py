@@ -9,6 +9,7 @@ text/binary renderings that come from the same object.
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -208,6 +209,7 @@ class TestForecast:
         assert [p["period_id"] for p in fc.periods] == list(range(len(fc.periods)))
         same_day = (fc.start_date - current.start_date).days
         assert same_day > 0 and fc.periods[0]["high_f"] == current.periods[same_day]["high_f"]
+        monkeypatch.setattr(render_text, "_tz", lambda: ZoneInfo("America/Chicago"))
         text = render_text.forecast(loc, fc)
         assert text.startswith("Lockhart, TX (Austin Bergstrom 34km, issued Sun 1:51PM): Tue ")
         assert text.count("|") == 3                  # four days, so it still fits one packet
@@ -402,9 +404,74 @@ $$
 
 def _roundup_store(text: str) -> WeatherStore:
     store = WeatherStore()
-    store.ingest([{"filename": "A_ASUS44KMAF231800_C_KWIN_20261223180100_000001-3-RWRMAFTX.TXT",
+    store.ingest([{"filename": fresh("A_ASUS44KMAF231800_C_KWIN_20261223180100_000001-3-RWRMAFTX.TXT"),
                    "raw_text": text.replace("\n", "\r\r\n")}])
     return store
+
+
+def _roundups(*issues: tuple[int, str], state: str = "TX") -> str:
+    """The `rain` reply from roundups of (minutes old, table rows), put in the
+    store in the order given."""
+    from meshcore_weather.core import render_text, services
+    now, store = datetime.now(timezone.utc), WeatherStore()
+    store.ingest([{
+        "filename": f"A_ASUS44KMAF231800_C_KWIN_{now - timedelta(minutes=age):%Y%m%d%H%M%S}_{n:06d}-3-RWRMAF{state}.TXT",
+        "raw_text": ("ASUS44 KMAF 231800\nRWRMAF\n\nTXZ061-231900-\n"
+                     "CITY           SKY/WX    TMP DP  RH WIND       PRES   REMARKS\n"
+                     + rows + "\n$$\n").replace("\n", "\r\r\n"),
+    } for n, (age, rows) in enumerate(issues)])
+    return render_text.rain(f"in {state}", services.rain_for(store, state=state))
+
+
+def test_rain_that_has_stopped_is_not_reported_from_an_older_roundup():
+    wet, dry = "MARFA          LGT RAIN  51  50  96 SE6", "MARFA          CLOUDY    52  50  93 SE6"
+    for issues in (((180, wet), (5, dry)), ((5, dry), (180, wet))):          # whichever came in first
+        assert _roundups(*issues) == "No rain reported in TX"
+    assert _roundups((180, dry), (5, wet)) == "Rain in TX (1): Marfa lgt rain 51F"
+    # The newest words and temperature, not the first held.
+    assert _roundups((65, wet), (5, "MARFA          HVY RAIN  48  47  96 SE9")) == "Rain in TX (1): Marfa hvy rain 48F"
+    # A marker before the city, or the columns run together, does not make it another city.
+    assert _roundups((65, "-EAGLE CREEK   LGT RAIN  57  44  62 S9"),
+                     (5, "EAGLE CREEK    CLOUDY    57  44  62 S9")) == "No rain reported in TX"
+    assert _roundups((5, "MONTGOMERY     LGTRAIN  63  60  90 S9")) == "Rain in TX (1): Montgomery lgt rain 63F"
+
+
+def test_rain_keeps_a_city_the_newest_roundup_does_not_list():
+    """An office sends several roundups, each with its own cities."""
+    assert _roundups((8, "MARFA          LGT RAIN  51  50  96 SE6"), (5, "MIDLAND        CLOUDY    50  45  81 S7")) \
+        == "Rain in TX (1): Marfa lgt rain 51F"
+    # A longer name that starts the same is another city.
+    assert _roundups((8, "MIDLAND        LGT RAIN  51  50  96 SE6"), (5, "MIDLAND AIRPK  CLOUDY    50  45  81 S7")) \
+        == "Rain in TX (1): Midland lgt rain 51F"
+
+
+def test_rain_from_a_station_that_went_silent_lasts_two_hours():
+    wet, silent = "MARFA          LGT RAIN  51  50  96 SE6", "MARFA          NOT AVBL"
+    assert _roundups((60, wet), (5, silent)) == "Rain in TX (1): Marfa lgt rain 51F"
+    assert _roundups((300, wet), (120, silent), (5, silent)) == "No rain reported in TX"
+    assert _roundups((90, wet), (60, wet.replace("LGT RAIN", "CLOUDY  ")), (5, silent)) == "No rain reported in TX"
+    # The same said with "N/A" (which a long name pushes aside) or with nothing.
+    for city, row in (("MARFA", "MARFA            N/A    N/A N/A N/A MISG        N/A"),
+                      ("MARFA AIRPORT", "MARFA AIRPORT N/A    N/A N/A N/A MISG        N/A"),
+                      ("MARFA", "MARFA                   N/A N/A N/A MISG        N/A"),
+                      ("MARFA", "MARFA")):
+        rain = f"{city:<15}LGT RAIN  51  50  96 SE6"
+        assert _roundups((60, rain), (5, row)) == f"Rain in TX (1): {city.title()} lgt rain 51F"
+        assert _roundups((300, rain), (120, row), (5, row)) == "No rain reported in TX"
+    # With a temperature the station is reporting, and no rain.
+    for dry in ("MARFA            N/A     51  50  96 SE6", "MARFA            N/A     -5  -9  82 SE6",
+                "MARFA          CLOUDY   N/A N/A N/A SE6", "MARFA                    51  50  96 SE6"):
+        assert _roundups((60, wet), (5, dry)) == "No rain reported in TX"
+
+
+def test_rain_older_than_the_newest_roundup_by_two_hours_is_left_out():
+    wet, other = "MARFA          LGT RAIN  51  50  96 SE6", "MIDLAND        CLOUDY    50  45  81 S7"
+    assert _roundups((100, wet), (5, other)) == "Rain in TX (1): Marfa lgt rain 51F"
+    assert _roundups((130, wet), (5, other)) == "No rain reported in TX"
+    # Newer rows under a neighbour's heading do not speak for this state's
+    # city, but they do not keep it either.
+    under = "$$\n...NEW MEXICO...\nCITY           SKY/WX    TMP DP  RH WIND       PRES   REMARKS\nMARFA          CLOUDY    52  50  93 SE6"
+    assert _roundups((180, wet), (5, f"{other}\n{under}")) == "No rain reported in TX"
 
 
 def test_rain_keeps_the_whole_weather_phrase_and_leaves_snow_out():

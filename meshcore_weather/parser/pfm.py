@@ -68,7 +68,7 @@ _ROW_PATTERNS = {
     # "Snow", "Snowshwrs", "Flurries"; the "Snow 12hr" amounts are the row above.
     "snow": re.compile(r"^\s*(Snow(\s*shwrs?)?|Flurries)" + _END + r"(?!\s*\d+hr)", re.IGNORECASE),
     "ice": re.compile(r"^\s*(Sleet|Frzn?g\s*(rain|drzl))" + _END, re.IGNORECASE),
-    "drizzle": re.compile(r"^\s*Drizzle" + _END, re.IGNORECASE),
+    "drizzle": re.compile(r"^\s*(Drizzle|Sprinkles)" + _END, re.IGNORECASE),
     "tstm": re.compile(r"^\s*Tstms?" + _END, re.IGNORECASE),
     "obvis": re.compile(r"^\s*Obvis" + _END, re.IGNORECASE),
     "min_max": re.compile(r"^\s*(Min/Max|Max/Min)" + _END, re.IGNORECASE),
@@ -131,7 +131,7 @@ class PFMSlot:
     rain: str = ""                    # S / C / L / O / D likelihood
     snow: str = ""                    # the same, the strongest of Snow, Snowshwrs, Flurries
     ice: str = ""                     # the same, of Sleet, Frzg rain, Frzg drzl
-    drizzle: str = ""
+    drizzle: str = ""                 # the same, of Drizzle, Sprinkles
     tstm: str = ""
     obvis: str = ""                   # obstruction code (PF / F / F+ / BS / ...)
     minmax_f: int | None = None       # Min/Max (Max/Min) row value at this column:
@@ -396,7 +396,7 @@ _GLUED_DATE_RE = re.compile(r"(Date\s{2,}(?:[A-Z][a-z]{2}\s+)?\d{2}/\d{2}(?:/\d{
 # newline: split there. Structure over luck.
 _ROW_LABELS = ("Date", "Min/Max", "Max/Min", "Temp", "Dewpt", "RH", "Wind dir", "Wind spd", "Wind gust",
                "Clouds", "PoP 12hr", "QPF 12hr", "Snow 12hr", "Rain shwrs", "Rain", "Tstms", "Snow", "Snowshwrs", "Flurries",
-               "Sleet", "Frzg rain", "Frzg drzl", "FrzgRain", "Drizzle", "Obvis", "Heat", "Max heat", "Wind chill", "Min chill", "PWind dir", "Wind char",
+               "Sleet", "Frzg rain", "Frzg drzl", "FrzgRain", "Drizzle", "Sprinkles", "Obvis", "Heat", "Max heat", "Wind chill", "Min chill", "PWind dir", "Wind char",
                "Avg clouds", "UTC 3hrly", "UTC 6hrly")
 _GLUED_ROW_RE = re.compile(
     r"(?<=[\w%/])\s*(?=(?:" + "|".join(re.escape(l) for l in _ROW_LABELS) + r"|[A-Z][A-Za-z]{2,3} [36]hrly)\s{2,})")

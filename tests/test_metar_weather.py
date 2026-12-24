@@ -5,7 +5,7 @@ import pytest
 from meshcore_weather.protocol.encoders import parse_metar
 from meshcore_weather.protocol.meshwx import (
     SKY_BROKEN, SKY_CLEAR, SKY_DRIZZLE, SKY_FEW, SKY_FOG, SKY_HAZE, SKY_MIST,
-    SKY_OVERCAST, SKY_RAIN, SKY_SMOKE, SKY_SNOW, SKY_THUNDERSTORM,
+    SKY_OVERCAST, SKY_RAIN, SKY_SAND, SKY_SMOKE, SKY_SNOW, SKY_SQUALL, SKY_THUNDERSTORM,
 )
 
 
@@ -68,10 +68,24 @@ def test_the_order_is_severity_not_the_code_number():
     assert _sky("10SM") is None
 
 
-@pytest.mark.parametrize("group", ["DU", "SA", "BLDU", "BLSA", "SQ"])
-def test_dust_sand_and_squalls_set_no_code(group):
-    assert _sky(f"5SM {group}") is None              # unknown, not clear
-    assert _sky(f"5SM {group} BKN040") == SKY_BROKEN
+@pytest.mark.parametrize("groups, sky", [
+    *((f"5SM {group} {cloud}", SKY_SAND) for group in ("DU", "SA", "BLDU", "BLSA", "DS", "+SS", "DRDU")
+      for cloud in ("", "CLR", "OVC040")),
+    ("8SM SQ FEW090 BKN110", SKY_SQUALL), ("10SM SQ CLR", SKY_SQUALL),
+    ("6SM HZ BLDU CLR", SKY_SAND), ("5SM BLDU SQ CLR", SKY_SAND), ("5SM SQ HZ CLR", SKY_SQUALL),
+    ("3SM +RA BR SQ BKN010", SKY_RAIN), ("3SM +TSRA SQ SCT019", SKY_THUNDERSTORM),   # the gust shows the squall
+    ("2SM -SN SQ OVC041", SKY_SNOW),
+    ("10SM VCBLDU BKN040", SKY_BROKEN), ("10SM VCDS CLR", SKY_CLEAR),                # not at the station
+])
+def test_dust_sand_and_squalls(groups, sky):
+    assert _sky(groups) == sky
+
+
+def test_a_station_name_is_not_its_weather():
+    # Salta and La Quiaca, Argentina: "SA" is sand, "SQ" a squall.
+    assert parse_metar("SASA 221200Z 36005KT 9999 FEW030 24/18 Q1015")["sky_code"] == SKY_FEW
+    assert parse_metar("SASQ COR 221200Z 36005KT 9999 FEW030 14/M02 Q1025")["sky_code"] == SKY_FEW
+    assert parse_metar("SASA 221200Z 36005KT 2000 BLDU 24/18 Q1015")["sky_code"] == SKY_SAND
 
 
 def test_temperatures_use_the_tenths_in_the_remarks():

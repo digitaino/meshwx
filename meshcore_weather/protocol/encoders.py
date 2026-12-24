@@ -12,7 +12,7 @@ from meshcore_weather.protocol.meshwx import (
     LOC_ZONE, LOC_STATION,
     SKY_CLEAR, SKY_FEW, SKY_SCATTERED, SKY_BROKEN, SKY_OVERCAST,
     SKY_FOG, SKY_SMOKE, SKY_HAZE, SKY_RAIN, SKY_SNOW,
-    SKY_THUNDERSTORM, SKY_DRIZZLE, SKY_MIST, SKY_OTHER,
+    SKY_THUNDERSTORM, SKY_DRIZZLE, SKY_MIST, SKY_SQUALL, SKY_SAND, SKY_OTHER,
     HAZARD_THUNDERSTORM, HAZARD_SEVERE_THUNDER, HAZARD_TORNADO,
     HAZARD_FLOOD, HAZARD_FLASH_FLOOD, HAZARD_EXCESSIVE_HEAT,
     HAZARD_WINTER_STORM, HAZARD_BLIZZARD, HAZARD_ICE,
@@ -124,7 +124,7 @@ def metar_observed_at(metar_text: str, near: datetime) -> datetime | None:
 # A present weather group: intensity, vicinity, descriptors, phenomena. Matched
 # whole so a word that merely contains "SN" is not snow.
 _METAR_WX_RE = re.compile(r"^[+-]?(VC)?((?:TS|SH|FZ|MI|PR|BC|DR|BL)*)"
-                          r"((?:RA|SN|DZ|GR|GS|PL|IC|SG|UP|FG|BR|HZ|FU)*)$")
+                          r"((?:RA|SN|DZ|GR|GS|PL|IC|SG|UP|FG|BR|HZ|FU|DU|SA|DS|SS|SQ)*)$")
 
 # Phenomenon -> sky code. Codes the wire has no value for take the nearest:
 # ice pellets, small hail or snow pellets, snow grains and ice crystals are
@@ -134,12 +134,18 @@ _METAR_WX_SKY = {
     "RA": SKY_RAIN, "SN": SKY_SNOW, "DZ": SKY_DRIZZLE, "GR": SKY_THUNDERSTORM,
     "GS": SKY_SNOW, "PL": SKY_SNOW, "IC": SKY_SNOW, "SG": SKY_SNOW,
     "FG": SKY_FOG, "BR": SKY_MIST, "HZ": SKY_HAZE, "FU": SKY_SMOKE,
+    "DU": SKY_SAND, "SA": SKY_SAND, "DS": SKY_SAND, "SS": SKY_SAND, "SQ": SKY_SQUALL,
 }
+
+# Seen near the station (VC), these are not the weather at it.
+_METAR_NOT_IN_VICINITY = {"FG", "DU", "SA", "DS", "SS"}
 
 # The nibble holds one condition, so the first of these in the report wins.
 # The code numbers are not a ranking. All but mist also replace cloud cover.
+# A squall comes after what falls or blows with it: the wind and gust fields
+# already show it.
 _METAR_WX_ORDER = (SKY_THUNDERSTORM, SKY_SNOW, SKY_RAIN, SKY_DRIZZLE,
-                   SKY_FOG, SKY_HAZE, SKY_SMOKE, SKY_MIST)
+                   SKY_SAND, SKY_SQUALL, SKY_FOG, SKY_HAZE, SKY_SMOKE, SKY_MIST)
 
 _METAR_CLOUDS = (("CLR", SKY_CLEAR), ("SKC", SKY_CLEAR), ("FEW", SKY_FEW),
                  ("SCT", SKY_SCATTERED), ("BKN", SKY_BROKEN), ("OVC", SKY_OVERCAST))
@@ -184,9 +190,8 @@ def parse_metar(metar_text: str) -> dict | None:
     greatest cloud cover; a sky hidden behind a vertical visibility (VV) is
     overcast. Mist is sent only when the sky is otherwise clear or not given:
     the visibility already shows it, while the cloud cover it would replace is
-    carried nowhere else. Fog in the vicinity (VCFG) is not at the station and
-    is left out; a thunderstorm in the vicinity counts. Dust, sand and squalls
-    set no code.
+    carried nowhere else. Fog, dust and sand in the vicinity (VCFG, VCBLDU) are
+    not at the station and are left out; a thunderstorm in the vicinity counts.
     """
     try:
         parts = metar_text.split()
@@ -212,6 +217,10 @@ def parse_metar(metar_text: str) -> dict | None:
         rmk_idx = parts.index("RMK")
         tenths = next(filter(None, map(_METAR_TENTHS_RE.match, parts[rmk_idx + 1:])), None)
         parts = parts[:rmk_idx]
+
+    # The weather comes after the time, or after the first word when there is
+    # no time. The station before it can spell a group: SASA (Salta) is sand.
+    time_idx = next((i for i, p in enumerate(parts) if re.match(r"^\d{6}Z$", p)), 0)
 
     for i, p in enumerate(parts):
         m_time = re.match(r"^\d{2}(\d{2})(\d{2})Z$", p)
@@ -264,7 +273,7 @@ def parse_metar(metar_text: str) -> dict | None:
             cloud = layer if cloud is None else max(cloud, layer)
             continue
         # Present weather, alone or combined: -RA, +TSRA, FZFG, VCTS
-        m_wx = _METAR_WX_RE.match(p)
+        m_wx = _METAR_WX_RE.match(p) if i > time_idx else None
         if m_wx:
             vicinity, descriptors, phenomena = m_wx.groups()
             if "TS" in descriptors:
@@ -272,7 +281,7 @@ def parse_metar(metar_text: str) -> dict | None:
             for code in re.findall("..", phenomena):
                 if code == "UP":
                     unidentified_precip = True
-                elif not (vicinity and code == "FG"):
+                elif not (vicinity and code in _METAR_NOT_IN_VICINITY):
                     weather.add(_METAR_WX_SKY[code])
 
     if temp_c is None:

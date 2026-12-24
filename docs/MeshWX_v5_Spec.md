@@ -535,9 +535,10 @@ Temperature and dewpoint are rounded once, from the tenths of a degree Celsius i
 remarks (`T02330128`) when it has them, otherwise from its whole degrees.
 
 The sky code holds one condition. Weather comes first, in this order: thunderstorm (in the vicinity
-too), snow, rain, drizzle, fog, haze, smoke. Without any of those it is the greatest cloud cover,
-and mist only when the sky is otherwise clear or not given. So a cloud code does not rule out mist;
-the visibility shows it.
+too), snow, rain, drizzle, sand or dust, squall, fog, haze, smoke. Without any of those it is the
+greatest cloud cover, and mist only when the sky is otherwise clear or not given. So a cloud code
+does not rule out mist; the visibility shows it. Nor does rain rule out a squall; the wind and gust
+show it.
 
 | In the METAR | Sky code |
 |---|---|
@@ -547,7 +548,8 @@ the visibility shows it.
 | Ice pellets, small hail or snow pellets, snow grains, ice crystals (`PL`, `GS`, `SG`, `IC`) | snow |
 | Hail (`GR`) | thunderstorm |
 | Unidentified precipitation (`UP`) | snow at 32 °F or below, otherwise rain |
-| Dust, sand and squalls (`DU`, `SA`, `BLDU`, `BLSA`, `SQ`) | not sent; the cloud cover is |
+| Dust and sand, blowing or not, and dust and sand storms (`DU`, `SA`, `BLDU`, `BLSA`, `DS`, `SS`) | sand or dust; not sent when in the vicinity (`VCBLDU`) |
+| Squalls (`SQ`) | squall |
 
 A group the METAR did not carry is sent as that field's unknown value; a bot never fills in a
 default. A station whose report still cannot be encoded is left out and the rest of the batch is
@@ -631,9 +633,9 @@ half-day periods, entry `i` being period `first + i`, and show alternating day a
 
 **The sky code in `cond`**, as a bot sets it, is the first of these the product expects in a slot
 between 06 and 18 local time: thunderstorm (10), snow (9: snow, snow showers, flurries or blowing
-snow), rain (8), drizzle (11), fog (5), else the greatest cloud cover. A kind of precipitation is
-expected when the product calls it a chance (30 percent) or more; a slight chance is left out. Rain never
-hides snow. Sleet, freezing rain and freezing drizzle have no code of their own: without snow or
+snow), rain (8), drizzle (11: drizzle or sprinkles), fog (5), else the greatest cloud cover. A kind
+of precipitation is expected when the product calls it a chance (30 percent) or more; a slight
+chance is left out. Rain never hides snow. Sleet, freezing rain and freezing drizzle have no code of their own: without snow or
 thunder they go as rain (8) with the wintry flag. Rain with that flag means ice, or blowing snow, at
 some hour of the local day, not always the hours of the rain; a client shows the day as sleet.
 
@@ -1139,9 +1141,9 @@ except `>radar`, which then gets no reply).
 | Request | Answer | Refused |
 |---|---|---|
 | `>d` | A Digest of the bot's coverage (section 5) | `d` |
-| `>w` | One Warning per active warning in the bot's coverage, at most 6, most recent first, then a Digest. With nothing active, the Digest alone | `w` |
+| `>w` | One Warning per active warning in the bot's coverage, at most 6, then a Digest. The most severe come first: tornado and extreme wind warnings, severe thunderstorm and flash flood warnings, other warnings, watches, advisories, statements, and within each the soonest to expire. With nothing active, the Digest alone | `w` |
 | `>w SV.W.EWX.42` | That warning, wherever it is. The identity is `event.office.etn`, with the office's three-letter code | `w` 0 not active, 1 not an identity |
-| `>w TXC453`, `>w TXZ192` | Every active warning whose area lists that county or zone, at most 6. No place names or ZIPs | `w` 0 nothing active there (any six characters are read as a code), 1 not six characters |
+| `>w TXC453`, `>w TXZ192` | Every active warning whose area lists that county or zone, at most 6, chosen and ordered as for `>w`. No place names or ZIPs | `w` 0 nothing active there (any six characters are read as a code), 1 not six characters |
 | `>wt SV.W.EWX.42` | That warning's headline and key lines (what, where, when), Text subject 0 | `w` 0, 1 |
 | `>wmap` | An Area sweep of the country, warnings and watches (section 12) | `w` 0 nothing active, 4 cooldown or budget (12.4) |
 | `>wmap all` | The same with advisories and statements (flags bit 1 set) | `w` 0, 4 |

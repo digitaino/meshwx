@@ -947,6 +947,18 @@ def sweep_rank(w: dict) -> tuple[int, int]:
     return (SWEEP_SIG_RANK[sweep_significance(w)], -int(w.get("onset_unix_min") or 0))
 
 
+def answer_rank(w: dict) -> tuple[int, int, int]:
+    """The order of a `>w` answer, which keeps only the first few: tornado and
+    extreme wind warnings, the other life-safety warnings, then warnings,
+    watches, advisories and statements. Within one level the soonest to expire
+    first, as in the text reply and the apps, then the newest issued."""
+    code = f"{w.get('vtec_phenomenon')}.{w.get('vtec_significance')}"
+    level = SWEEP_SIG_RANK[sweep_significance(w)] + 2
+    if code in LIFE_SAFETY:
+        level = 0 if code in ("TO.W", "EW.W") else 1
+    return (level, expires_min(w), -(issued_min(w) or 0))
+
+
 def sweep_entries(active: list[dict], advisories: bool = False) -> list[tuple]:
     """Active warnings -> ordered sweep entries `(event, state, is_county,
     start, run)`.

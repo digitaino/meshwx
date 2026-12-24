@@ -267,3 +267,101 @@ def test_a_headline_too_long_for_pyiem_is_still_found():
                      "...HIGH RIP CURRENT RISK IN EFFECT UNTIL 9 PM MST...")
     assert got["SU.Y.10"].startswith("HIGH SURF ADVISORY FOR SOUTH FACING") and got["SU.Y.10"].endswith("LANAI")
     assert got["RP.S.7"] == "HIGH RIP CURRENT RISK til 9 PM MST"
+
+
+# -- Which warnings a `>w` answer keeps -------------------------------------------------------
+
+
+def _active(code: str, etn: int, expires_h: float, issued_h: float = 1, onset_h: float = -1, **kw) -> dict:
+    now = datetime.now(timezone.utc)
+    phen, sig = code.split(".")
+    from meshcore_weather.core.vtec_names import event_code
+    return {"vtec_office": "EWX", "vtec_phenomenon": phen, "vtec_significance": sig, "vtec_etn": etn,
+            "event_code": event_code(phen, sig), "expires_at": now + timedelta(hours=expires_h),
+            "issued_at": now - timedelta(hours=issued_h), "ugcs": ["TXC453"], "vertices": [],
+            "onset_unix_min": int((now + timedelta(hours=onset_h)).timestamp() // 60), "headline": "", **kw}
+
+
+@pytest.mark.parametrize("request_text", [">w TXC453", ">w"])
+def test_w_keeps_the_most_severe_not_the_newest_start(monkeypatch, request_text):
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    from meshcore_weather.protocol import broadcaster, v5
+    from meshcore_weather.protocol import v5_builders as b
+    active = [
+        _active("WI.Y", 1, 30, onset_h=20), _active("FA.Y", 2, 5), _active("HW.A", 3, 40, onset_h=30),
+        _active("SV.W", 4, 0.3, onset_h=-2), _active("TO.W", 5, 0.7, onset_h=-3), _active("TO.A", 6, 6),
+        _active("FL.W", 7, 50), _active("FF.W", 8, 3), _active("SV.W", 9, 0.8),
+    ]
+    monkeypatch.setattr(broadcaster, "extract_active_warnings", lambda store, coverage=None: [dict(w) for w in active])
+    radio = MagicMock()
+    radio._mc.self_info = {"public_key": "1d04" + "00" * 30}
+    radio.send_channel_data = AsyncMock(return_value=True)
+    asyncio.run(broadcaster.AppResponder(WeatherStore(), radio).handle_request(request_text, "app"))
+    msgs = [v5.decode(c.args[0]) for c in radio.send_channel_data.await_args_list]
+    sent = [b.identity_str((m["event"], m["office"], m["etn"])) for m in msgs if m["name"] == "warning"]
+    assert sent == ["TO.W.EWX.5", "SV.W.EWX.4", "SV.W.EWX.9", "FF.W.EWX.8", "FL.W.EWX.7", "TO.A.EWX.6"]
+    # The Digest that ends a bare `>w` still lists all nine.
+    assert [len(m["entries"]) for m in msgs if m["name"] == "digest"] == ([9] if request_text == ">w" else [])
+
+
+def test_the_digest_after_w_breaks_ties_by_newest_start(monkeypatch):
+    """More than 25 expire together: which ones the Digest lists does not
+    follow the order of the warnings sent before it."""
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    from meshcore_weather.protocol import broadcaster, v5
+    active = [_active("TO.W" if n < 5 else "WI.Y", n, 6, onset_h=n / 2 - 20) for n in range(1, 31)]
+    for w in active:
+        w["expires_at"] = active[0]["expires_at"]
+    monkeypatch.setattr(broadcaster, "extract_active_warnings", lambda store, coverage=None: [dict(w) for w in active])
+    radio = MagicMock()
+    radio._mc.self_info = {"public_key": "1d04" + "00" * 30}
+    radio.send_channel_data = AsyncMock(return_value=True)
+    asyncio.run(broadcaster.AppResponder(WeatherStore(), radio).handle_request(">w", "app"))
+    msgs = [v5.decode(c.args[0]) for c in radio.send_channel_data.await_args_list]
+    assert {1, 2, 3, 4} < {m["etn"] for m in msgs if m["name"] == "warning"}
+    assert [e["etn"] for m in msgs if m["name"] == "digest" for e in m["entries"]] == list(range(30, 5, -1))
+
+
+def test_of_two_alike_the_newest_issued_comes_first():
+    from meshcore_weather.protocol import v5_builders as b
+    old, new = _active("SV.W", 1, 1, issued_h=2), _active("SV.W", 2, 1, issued_h=1)
+    new["expires_at"] = old["expires_at"]
+    assert sorted([old, new, _active("SV.W", 3, 0.5)], key=b.answer_rank)[1:] == [new, old]
+
+
+# -- Products with no warning in them ---------------------------------------------------------
+
+
+CANADIAN = """WWCN16 CWHX 220515\nORANGE WARNING - WINTER STORM\nFOR NEWFOUNDLAND
+UPDATED BY ENVIRONMENT CANADA\nAT 1:45 A.M. NST TUESDAY 22 DECEMBER 2026.\n\nEND/NLWO\n"""
+
+
+def test_products_without_us_warnings_are_not_parsed_or_logged(caplog):
+    """Environment Canada's and Fiji's statements, and SPC's outlook text."""
+    import logging
+    from meshcore_weather.protocol import warnings as warnings_mod
+    now = datetime.now(timezone.utc)
+    store = WeatherStore()
+    names = ("WWCN16CWHX220515", "SPSH16CN"), ("WOCN13CWHX222003", "WSWWHXCN"), ("FPKU40NFFN220000", "SPSFFNCI"), \
+        ("ACUS01KWNS221947", "SWODY1US")
+    store.ingest([{"filename": f"A_{head}_C_KWIN_{now:%Y%m%d%H%M%S}_{n:06d}-1-{awips}.TXT", "raw_text": CANADIAN}
+                  for n, (head, awips) in enumerate(names)])
+    assert len(store._products) == 4
+    with caplog.at_level(logging.WARNING, logger="meshcore_weather.protocol.warnings"):
+        assert extract_active_warnings(store) == []
+    assert not caplog.records
+    for ours in ("A_WWUS84KEWX220515_C_KWIN_1", "A_WWAK72PAFG220515_C_KWIN_1", "A_WGCA82TJSJ220515_C_KWIN_1",
+                 "A_WWZS81NSTU220515_C_KWIN_1", "A_WWUS84KEWX220515_C_NWSA_1", "NPWEWXTX.TXT"):
+        assert not warnings_mod._is_foreign(ours), ours
+
+
+def test_a_product_without_an_end_time_lasts_two_hours_across_midnight():
+    from meshcore_weather.protocol import warnings as warnings_mod
+    store = WeatherStore()
+    prod = store._parse({"filename": "A_WWUS84KEWX222310_C_KWIN_20261222231000_000001-1-SPSEWXTX.TXT",
+                         "raw_text": "WWUS84 KEWX 222310\nSPSEWX\n\nTXZ192-230100-\n\n...STRONG STORM NEAR AUSTIN...\n\n$$\n"})
+    now = datetime(2026, 12, 22, 23, 10, tzinfo=timezone.utc)
+    entry = warnings_mod._fallback_entry(store, prod, now)
+    assert entry is not None and entry["expires_at"] == datetime(2026, 12, 23, 1, 10, tzinfo=timezone.utc)

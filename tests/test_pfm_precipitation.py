@@ -57,6 +57,7 @@ def test_precipitation_row_labels():
     assert _classify_row("Frzg rain      D") == "ice"
     assert _classify_row("Frzg drzl      C") == "ice"
     assert _classify_row("Drizzle        C") == "drizzle"
+    assert _classify_row("Sprinkles      C") == "drizzle"
     assert _classify_row("Rain shwrs     C") == "rain"
 
 
@@ -70,6 +71,25 @@ def test_a_snow_row_glued_to_the_rain_row_is_split():
     slots = _parse_point_tables(_split_glued_headers(lines), datetime(2026, 12, 22, 9, tzinfo=UTC))
     assert [s.rain for s in slots] == ["L", "S", "", "", "", "", "", ""]
     assert "D" in [s.snow for s in slots]
+
+
+def test_sprinkles_are_drizzle():
+    """A row of its own under "Rain shwrs", here glued to it as NWS
+    sometimes sends rows."""
+    lines = ["Date           12/22/26",
+             "CST 3hrly     06 09 12 15 18 21 00 03",
+             "UTC 3hrly     12 15 18 21 00 03 06 09",
+             "Temp          45 43 47 45 43 41 44 39",
+             "Clouds        OV OV OV OV OV OV OV OV",
+             "Rain shwrs     S  C              SSprinkles            C  S  C        C"]
+    slots = _parse_point_tables(_split_glued_headers(lines), datetime(2026, 12, 22, 9, tzinfo=UTC))
+    assert [s.drizzle for s in slots] == ["", "", "C", "S", "C", "", "", "C"]
+    assert [s.rain for s in slots] == ["S", "C", "", "", "", "", "S", ""]
+    # Rain at another hour of the day still wins.
+    assert _one(drizzle="C").sky_code == DRIZZLE
+    pt = _day(drizzle="C")
+    pt.slots[3].rain = "C"
+    assert downsample_to_daily(pt)[0].sky_code == RAIN
 
 
 @pytest.mark.parametrize("rows,sky,ice,snow", [

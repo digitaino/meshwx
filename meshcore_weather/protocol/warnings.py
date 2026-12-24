@@ -147,12 +147,13 @@ _WARNING_PRODUCT_TYPES = {
     "TOR", "SVR", "SVS", "SPS", "FFW", "FLW", "FLS",
     "FFA",  # Flood Watch (FA.A / FF.A) — missing from the bot in 6 states on 2026-09-14
     "WSW", "NPW", "RFW", "FWW", "MWW", "MWS",
-    "SMW", "SWO", "DSW", "EWW", "SQW", "CFW",
+    "SMW", "DSW", "EWW", "SQW", "CFW",
     # River products (VTEC-based)
     "RVA",  # River Watch/Warning — flood stage warnings with VTEC
     # Tornado and severe thunderstorm watches. NOTE: "AWW" is the Airport
     # Weather Warning (no VTEC, airport ops only) — not an SPC watch; do not
-    # add it.
+    # add it. Nor "SWO", SPC's convective outlooks and mesoscale discussions:
+    # no VTEC, no zones, nothing in force, and pyIEM refuses the outlook text.
     "WCN",  # Watch County Notification: each office's counties in a watch
     # Not "WOU", SPC's Watch Outline Update. It carries the same watch under
     # office WNS with every office's counties, so each watch would go out
@@ -192,6 +193,21 @@ _NON_VTEC_NAMES = {"AQA": "AIR QUALITY ALERT"}
 # alert, not a second one.
 _SUPERSEDING_NON_VTEC = {"AQA"}
 _ENDED_RE = re.compile(r"\b(CANCEL|EXPIRED|HAS ENDED|NO LONGER IN EFFECT)", re.IGNORECASE)
+
+
+# The office in a product's file name ("A_WWCN16CWHX220515_C_KWIN_...").
+_ISSUER_RE = re.compile(r"^[A-Z]_[A-Z]{4}\d{2}([A-Z][A-Z0-9]{3})\d{6}")
+
+
+def _is_foreign(filename: str) -> bool:
+    """Issued by another country's weather service. The dish also carries
+    Environment Canada's and Fiji's statements under the NWS type codes (SPS,
+    WSW). They have no VTEC and no US zones, so there is nothing in them the
+    bot can send, and pyIEM refuses them. US offices begin with K, P (Alaska
+    and the Pacific) or T (San Juan); American Samoa is NSTU. A name that does
+    not say who issued it is not foreign."""
+    m = _ISSUER_RE.match(filename)
+    return bool(m) and m[1][0] not in "KPT" and m[1] != "NSTU"
 
 
 # -- Cancellation actions (VTEC significance) --------------------------------
@@ -435,15 +451,15 @@ def _extract_warnings_pyiem(store: WeatherStore, now: datetime | None = None) ->
     now = now or datetime.now(timezone.utc)
 
     products = list(store._products.values())      # snapshot: the warm-up runs off-loop
-    live = {p.filename for p in products if p.product_type in _WARNING_PRODUCT_TYPES}
+    products = [p for p in products
+                if p.product_type in _WARNING_PRODUCT_TYPES and not _is_foreign(p.filename)]
+    live = {p.filename for p in products}
     for stale in [k for k in _parsed_cache if k not in live]:
         del _parsed_cache[stale]
 
     parsed_items: list[tuple] = []
     failed: list[EMWINProduct] = []
     for prod in products:
-        if prod.product_type not in _WARNING_PRODUCT_TYPES:
-            continue
         parsed = _parsed_cache.get(prod.filename)
         if parsed is None:
             try:
@@ -722,7 +738,7 @@ def _extract_warnings_fallback(store: WeatherStore) -> list[dict]:
     seen: set[str] = set()
 
     for prod in sorted(store._products.values(), key=lambda p: p.timestamp, reverse=True):
-        if prod.product_type not in _WARNING_PRODUCT_TYPES:
+        if prod.product_type not in _WARNING_PRODUCT_TYPES or _is_foreign(prod.filename):
             continue
         key = f"{prod.product_type}_{prod.orig}"
         if key in seen:
@@ -763,8 +779,7 @@ def _fallback_entry(store: WeatherStore, prod: EMWINProduct, now: datetime) -> d
     if expires_at is None:
         # Last-resort default: 2 hours from now. Only applied in the
         # fallback path for products with no VTEC.
-        expires_at = now.replace(second=0, microsecond=0)
-        expires_at = expires_at.replace(hour=(expires_at.hour + 2) % 24)
+        expires_at = now.replace(second=0, microsecond=0) + timedelta(hours=2)
 
     if expires_at <= now:
         return None  # expired
