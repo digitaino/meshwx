@@ -304,6 +304,17 @@ function decodeCancel(bytes, header) {
   };
 }
 
+// MARK: - The alert count (spec §5)
+
+/**
+ * `{ alerts_sent }` when the packet holds a byte at `offset`, the end of the last field, and no
+ * key at all when it ends there: the bot states no count. 0 is a count. Bytes after it are
+ * ignored.
+ */
+function alertsSent(bytes, offset) {
+  return bytes.length >= offset + MeshWXWire.alertsSentSize ? { alerts_sent: bytes[offset] } : {};
+}
+
 // MARK: - Digest (type 3, spec §5)
 
 function decodeDigest(bytes, header) {
@@ -338,6 +349,7 @@ function decodeDigest(bytes, header) {
     feed_health: feedHealth,
     entries,
     source: source(header),
+    ...alertsSent(bytes, offset),
   };
 }
 
@@ -356,8 +368,10 @@ function decodeObservations(bytes, header) {
   // does not know the flag reads the batch exactly as it always did. Read ahead of the station
   // loop because each station carries its own age.
   const ages = new Array(count).fill(null);
+  let end = stationsEnd;
   if (header.flags & MeshWXWire.flagObservationAges) {
-    need(bytes, stationsEnd + Math.floor((count + 1) / 2), 'observation ages');
+    end += Math.floor((count + 1) / 2);
+    need(bytes, end, 'observation ages');
     for (let index = 0; index < count; index += 1) {
       const byte = bytes[stationsEnd + Math.floor(index / 2)];
       const nibble = index % 2 === 0 ? byte & 0x0f : byte >> 4;
@@ -392,7 +406,13 @@ function decodeObservations(bytes, header) {
     });
     offset += MeshWXWire.observationStationSize;
   }
-  return { ...header, ts_min: timestamp, stations, source: source(header) };
+  return {
+    ...header,
+    ts_min: timestamp,
+    stations,
+    source: source(header),
+    ...alertsSent(bytes, end),
+  };
 }
 
 // MARK: - Forecast (type 5, spec §7)

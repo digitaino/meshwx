@@ -64,6 +64,13 @@ describe('MeshWX vectors', () => {
     // Revision 13's one: the loop ask. The three detail vectors of its first draft went with the
     // detail level (type 12), and none may come back without a type to decode them as.
     assert.ok(vectors.some((v) => v.name === 'request_radar_loop'));
+    // The alert count, once at each place it can follow.
+    for (const name of [
+      'digest_three_entries_alerts_sent', 'digest_empty_alerts_sent',
+      'observations_three_stations_alerts_sent', 'observations_three_stations_ages_alerts_sent',
+    ]) {
+      assert.ok(vectors.some((v) => v.name === name), name);
+    }
     for (const name of ['radar_detail_tile', 'radar_detail_coarse_partial', 'request_radar_detail']) {
       assert.ok(!vectors.some((v) => v.name === name), `${name} was removed with the detail level`);
     }

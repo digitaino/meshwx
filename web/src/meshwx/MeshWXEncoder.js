@@ -399,9 +399,12 @@ export function cancel({ seq, bot, identity, reason = 0 }) {
  * (spec §5). A warning already expired when the digest was built encodes as 0 rather than
  * wrapping to 18 hours.
  *
- * `entries` are `{ identity, expiresMinutes }`.
+ * `entries` are `{ identity, expiresMinutes }`. `alertsSent` is the alert count, the byte after
+ * the entries; null leaves it out.
  */
-export function digest({ seq, bot, nowMinutes, feedHealth, entries, source = 0 }) {
+export function digest({
+  seq, bot, nowMinutes, feedHealth, entries, source = 0, alertsSent = null,
+}) {
   if (entries.length > MeshWXWire.maxDigestEntries) {
     throw MeshWXEncodeError.badCount({
       what: 'digest entries', count: entries.length, allowed: [0, MeshWXWire.maxDigestEntries],
@@ -421,6 +424,7 @@ export function digest({ seq, bot, nowMinutes, feedHealth, entries, source = 0 }
     writer.u16(requireRange(entry.identity.etn, 0, 0xffff, 'etn'));
     writer.u16(relative);
   }
+  if (alertsSent != null) writer.u8(requireRange(alertsSent, 0, 255, 'alerts_sent'));
   return writer.done('digest');
 }
 
@@ -485,8 +489,13 @@ function unsignedByte(value, sentinel, field) {
  * is refused rather than sent with the rest guessed at; and because the block costs
  * `ceil(n / 2)` bytes on top of an already 163-byte full batch, 14 stations with ages do not fit
  * in one packet (see `MeshWXWire.maxStationsWithAges`).
+ *
+ * `alertsSent` is the alert count (spec §5), the byte after the ages, or after the stations when
+ * there are none; null leaves it out.
  */
-export function observations({ seq, bot, timestampMinutes, stations, source = 0 }) {
+export function observations({
+  seq, bot, timestampMinutes, stations, source = 0, alertsSent = null,
+}) {
   const count = stations.length;
   if (count < 1 || count > MeshWXWire.maxStations) {
     throw MeshWXEncodeError.badCount({
@@ -524,6 +533,7 @@ export function observations({ seq, bot, timestampMinutes, stations, source = 0 
     writer.u8(signedByte(station.feels_delta_f, 0, 'feels_delta_f'));
   }
   if (hasAges) writer.push(encodeAges(known));
+  if (alertsSent != null) writer.u8(requireRange(alertsSent, 0, 255, 'alerts_sent'));
   return writer.done('observations');
 }
 
@@ -1045,10 +1055,16 @@ export function encode(message) {
           expiresMinutes: entry.expires_min,
         })),
         source,
+        alertsSent: message.alerts_sent ?? null,
       });
     case MeshWXMessageType.observations:
       return observations({
-        seq, bot, timestampMinutes: message.ts_min, stations: message.stations, source,
+        seq,
+        bot,
+        timestampMinutes: message.ts_min,
+        stations: message.stations,
+        source,
+        alertsSent: message.alerts_sent ?? null,
       });
     case MeshWXMessageType.forecast:
       return forecast({

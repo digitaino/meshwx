@@ -18,7 +18,7 @@ describe('MeshWX tables', () => {
   before(async () => { tables = await sharedTables(); });
 
   test('bundleLoads', () => {
-    assert.equal(tables.protocolVersion, 18, 'protocol.json version 18 lists the code tables');
+    assert.equal(tables.protocolVersion, 19, 'protocol.json version 19 lists the code tables');
     assert.equal(tables.offices.length, 127, '125 WFOs, then NHC and WNS (spec §16)');
     assert.equal(tables.stations.length, 2237);
     assert.equal(tables.states.length, 78);

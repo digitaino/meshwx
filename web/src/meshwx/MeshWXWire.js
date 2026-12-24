@@ -47,6 +47,11 @@ export const MeshWXWire = Object.freeze({
   cancelSize: 8,
   digestFixedSize: 10,
   digestEntrySize: 6,
+  /**
+   * The alert count after the last field of a Digest and of Observations (spec §5). No flag
+   * announces it: it is present when the packet is long enough to hold it.
+   */
+  alertsSentSize: 1,
   observationsFixedSize: 9,
   observationStationSize: 11,
   forecastFixedSize: 12,
@@ -87,8 +92,8 @@ export const MeshWXWire = Object.freeze({
    * A Digest this long may have been cut (spec §5): it lists the warnings that expire soonest, so
    * a warning expiring at or after its last entry may simply not have fitted. A bot before
    * 1 October 2026 cut at `maxDigestEntries`; one under the 157-byte `maxSend` holds 24
-   * (`10 + 6 × 24` is 154). A whole list of 24 read as maybe cut only keeps an ended warning until
-   * it expires or the next digest, which is the safe side.
+   * (`10 + 6 × 24` is 154, and 155 with the alert count). A whole list of 24 read as maybe cut only
+   * keeps an ended warning until it expires or the next digest, which is the safe side.
    */
   digestMayBeCutAt: 24,
   /** Stations one Observations batch may carry: 14 from a bot before 1 October 2026, 13 since. */

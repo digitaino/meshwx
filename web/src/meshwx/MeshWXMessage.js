@@ -61,6 +61,8 @@
 //     Entry.identity.etn          → etn
 //     Entry.expiresRelativeMinutes→ expires_rel
 //     Entry.expiresMinutes        → expires_min
+//   alertsSent                    → alerts_sent    the alert count, 0…255; the key is absent when
+//                                                  the bot states none
 //
 // Type 4, MeshWXObservations (spec §6):
 //   timestampMinutes              → ts_min
@@ -78,6 +80,8 @@
 //     .humidityPercent                          → humidity_pct    null when unknown
 //     .feelsDeltaF                              → feels_delta_f
 //     .ageMinutes                               → age_min         null when the batch says nothing
+//   alertsSent                    → alerts_sent    the alert count, 0…255; the key is absent when
+//                                                  the bot states none
 //
 // Type 5, MeshWXForecast (spec §7):
 //   pointIndex                    → point
@@ -680,7 +684,10 @@ export const MeshWXDigest = Object.freeze({
     },
   }),
 
-  make({ nowMinutes, feedHealth, entries, source = 0, seq = 0, bot = 0 }) {
+  /** `alertsSent` is the alert count; the key is left out when it is null. */
+  make({
+    nowMinutes, feedHealth, entries, source = 0, seq = 0, bot = 0, alertsSent = null,
+  }) {
     return {
       seq,
       bot,
@@ -691,6 +698,7 @@ export const MeshWXDigest = Object.freeze({
       feed_health: feedHealth,
       entries,
       source,
+      ...(alertsSent == null ? {} : { alerts_sent: alertsSent }),
     };
   },
 });
@@ -748,7 +756,10 @@ export const MeshWXStationObservation = Object.freeze({
 
 /** A batch of current conditions (type 4, spec §6). */
 export const MeshWXObservations = Object.freeze({
-  make({ timestampMinutes, stations, source = 0, seq = 0, bot = 0 }) {
+  /** `alertsSent` is the alert count; the key is left out when it is null. */
+  make({
+    timestampMinutes, stations, source = 0, seq = 0, bot = 0, alertsSent = null,
+  }) {
     const hasAges = stations.length > 0 && stations.every((entry) => entry.age_min != null);
     return {
       seq,
@@ -760,6 +771,7 @@ export const MeshWXObservations = Object.freeze({
       ts_min: timestampMinutes,
       stations,
       source,
+      ...(alertsSent == null ? {} : { alerts_sent: alertsSent }),
     };
   },
 

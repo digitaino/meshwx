@@ -70,6 +70,25 @@ describe('Weather state store', () => {
     assert.deepStrictEqual(WeatherBotState.decode(JSON.parse(JSON.stringify(state))), state)
   })
 
+  // Spec §5. The count is absent from a digest whose bot states none, and from every blob saved
+  // before the client could read it.
+  it("a digest's alert count round-trips, and a blob without it decodes with it absent", () => {
+    const digest = F.digest({ seq: 1, entries: [[F.svw42, 45]] })
+    const held = (message) => {
+      const state = WeatherBotState.make({ botID: F.botID })
+      return WeatherStateReducer.apply(message, { to: state, receivedAt: F.t0 }).state
+    }
+    const old = held(digest)
+    const fromOldBlob = WeatherBotState.decode(JSON.parse(JSON.stringify(old)))
+    assert.deepStrictEqual(fromOldBlob, old)
+    assert.ok(!Object.hasOwn(fromOldBlob.digest.digest, 'alerts_sent'))
+
+    const counted = held({ ...digest, alerts_sent: 0 })
+    const decoded = WeatherBotState.decode(JSON.parse(JSON.stringify(counted)))
+    assert.deepStrictEqual(decoded, counted)
+    assert.equal(decoded.digest.digest.alerts_sent, 0)
+  })
+
   // Spec §3, revision 5. A blob written before the app could read the issue time — or one
   // holding a warning from a bot that does not send it — is still the last picture the bot sent.
   it("a warning's issue time round-trips, and a blob from before it decodes with it absent", () => {

@@ -24,6 +24,7 @@ import {
   MeshWXAreaRun,
   MeshWXCompass,
   MeshWXCoverage,
+  MeshWXDigest,
   MeshWXStationObservation,
   MeshWXObservations,
   MeshWXForecastPeriod,
@@ -634,6 +635,86 @@ describe('MeshWX codec', () => {
       [0x5c, 0x03, 0x54, 0x46, 0x01, 0x00, 0x00, 0x0a, 0x5f, 0xff, 0x00],
     );
     assert.throws(() => decode(data), truncated('observation ages', 32, 31));
+  });
+
+  // MARK: - The alert count (spec §5)
+
+  const digestOf = (count, alertsSent) => MeshWXEncoder.digest({
+    seq: 1,
+    bot: 19578,
+    nowMinutes: 1000,
+    feedHealth: 7,
+    entries: Array.from({ length: count }, (_, index) => ({
+      identity: { event: 3, office: 35, etn: index }, expiresMinutes: 1000 + index,
+    })),
+    alertsSent,
+  });
+
+  /** Without ages, with an even count of ages and with an odd one: the three ends a batch has. */
+  const batchesOf = (alertsSent) => [
+    [station(202), station(860)],
+    [station(202, 0), station(860, 20)],
+    [station(202, 0), station(860, 20), station(976, 110)],
+  ].map((stations) => MeshWXEncoder.observations({
+    seq: 1, bot: 19578, timestampMinutes: 1000, stations, alertsSent,
+  }));
+
+  test('aFullDigestWithItsAlertCountIs161Bytes', () => {
+    const data = digestOf(MeshWXWire.maxDigestEntries, 200);
+    assert.equal(data.length, 161);
+    assert.ok(data.length <= MeshWXWire.maxData);
+    const digest = decode(data);
+    assert.equal(digest.entries.length, 25);
+    assert.equal(digest.alerts_sent, 200);
+    assert.deepStrictEqual(encode(digest), data);
+  });
+
+  test('theAlertCountIsTheByteAfterTheLastField', () => {
+    const pairs = [0, 3, 24, 25].map((count) => [digestOf(count), (value) => digestOf(count, value)]);
+    batchesOf().forEach((bare, index) => pairs.push([bare, (value) => batchesOf(value)[index]]));
+    for (const [bare, counted] of pairs) {
+      const without = decode(bare);
+      assert.ok(!Object.hasOwn(without, 'alerts_sent'), 'no byte, no key');
+      assert.deepStrictEqual(encode(without), bare);
+      for (const value of [0, 1, 128, 255]) {
+        const data = counted(value);
+        assert.deepStrictEqual(data, bytes([...bare], value));
+        assert.deepStrictEqual(decode(data), { ...without, alerts_sent: value });
+        assert.deepStrictEqual(encode(decode(data)), data);
+      }
+    }
+  });
+
+  test('bytesAfterTheAlertCountAreIgnored', () => {
+    for (const data of [digestOf(0, 37), digestOf(3, 37), ...batchesOf(37)]) {
+      assert.deepStrictEqual(decode(bytes([...data], 0xaa)), decode(data));
+      assert.deepStrictEqual(decode(bytes([...data], 0xaa, 0xbb)), decode(data));
+    }
+  });
+
+  test('anAlertCountOutsideOneByteIsRefused', () => {
+    assert.throws(() => digestOf(0, 256), encodeError('outOfRange'));
+    assert.throws(() => batchesOf(-1), encodeError('outOfRange'));
+  });
+
+  test('makeLeavesTheAlertCountOutUnlessGiven', () => {
+    for (const data of [digestOf(3), digestOf(3, 0), ...batchesOf(), ...batchesOf(0)]) {
+      const message = decode(data);
+      const { seq, bot, alerts_sent: alertsSent } = message;
+      const made = message.name === 'digest'
+        ? MeshWXDigest.make({
+          nowMinutes: message.now_min,
+          feedHealth: message.feed_health,
+          entries: message.entries,
+          seq,
+          bot,
+          alertsSent,
+        })
+        : MeshWXObservations.make({
+          timestampMinutes: message.ts_min, stations: message.stations, seq, bot, alertsSent,
+        });
+      assert.deepStrictEqual(made, message);
+    }
   });
 
   // MARK: - Warning issue time (spec §3, revision 5)

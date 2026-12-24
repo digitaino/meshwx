@@ -260,6 +260,37 @@ describe('WeatherStateReducer', () => {
     assert.equal(bot.state.digest.receivedAt, F.t0)
   })
 
+  it('a digest and a batch with the alert count give the state they give without it', () => {
+    const heard = (extra) => {
+      const bot = new Bot()
+      const changes = [
+        F.warning({ seq: 1 }),
+        F.warning({ seq: 2, identity: F.wsw7 }),
+        { ...F.digest({ seq: 5, entries: [[F.svw42, 45], [F.svw43, 20]] }), ...extra },
+        { ...F.observations({ seq: 6, stations: [[202, 88], [860, 90]], ages: [0, 20] }), ...extra },
+        // The echo resend of the batch.
+        { ...F.observations({ seq: 6, stations: [[202, 88], [860, 90]], ages: [0, 20] }), ...extra }
+      ].map((message) => bot.apply(message, F.t0))
+      assert.deepStrictEqual(changes.at(-1), [WeatherStateChange.duplicate({ seq: 6 })])
+      return { changes, state: bot.state }
+    }
+    const without = heard({})
+    const counted = heard({ alerts_sent: 37 })
+    assert.deepStrictEqual(counted.changes, without.changes)
+    assert.equal(counted.state.digest.digest.alerts_sent, 37, 'the held digest keeps its count')
+    // The two places that hold the count: the digest itself, and the fingerprint of each packet by
+    // which an echo is told from another message under the same number.
+    const apart = (state) => {
+      const { alerts_sent: _, ...digest } = state.digest.digest
+      return {
+        ...state,
+        digest: { ...state.digest, digest },
+        recentMessages: state.recentMessages.map((seen) => seen.seq)
+      }
+    }
+    assert.deepStrictEqual(apart(counted.state), apart(without.state))
+  })
+
   it("a digest refreshes a held warning's expiry from its absolute entry", () => {
     const bot = new Bot()
     bot.apply(F.warning({ seq: 1, expiresMinutes: F.t0Minutes + 45 }), F.t0)
