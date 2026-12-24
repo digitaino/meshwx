@@ -700,7 +700,7 @@ describe('WeatherService', () => {
     assert.equal(pending.botRadioReceived, false)
   })
 
-  // Spec §11: one more per **new** request, wrapping; the five-second spacing still applies.
+  // Spec §11: one more per request sent, wrapping; the five-second spacing still applies.
   it('each new request takes the next seq', async () => {
     const h = await makeHarness({ channelRequests: true })
     await h.service.send(WeatherRequest.digest, { to: F.bot })
@@ -715,17 +715,18 @@ describe('WeatherService', () => {
     assert.deepStrictEqual(h.transport.channelSent.map((entry) => entry.text), ['>d', '>o'])
   })
 
-  it('no answer means one resend of the same bytes, then timed out', async () => {
+  it('no answer means one resend under the next seq, then timed out', async () => {
     assert.equal(WeatherService.channelAnswerTimeout, 10)
     const h = await makeHarness({ channelRequests: true })
     const first = await h.service.send(WeatherRequest.spaceWeather, { to: F.bot })
     await h.clock.advance(10)
     const flooded = h.transport.channelSent
     assert.equal(flooded.length, 2)
-    // The same bytes: same text, same `ts`, same `seq`.
+    // The bot knows a copy by its text and `ts`. The next `seq` makes it a packet no repeater has
+    // carried yet, so it travels past the first hop (spec §11).
     assert.deepStrictEqual(flooded.map((entry) => entry.text), ['>space', '>space'])
     assert.deepStrictEqual(flooded.map((entry) => entry.timestamp), [first.timestamp, first.timestamp])
-    assert.deepStrictEqual(flooded.map((entry) => entry.seq), [first.seq, first.seq])
+    assert.deepStrictEqual(flooded.map((entry) => entry.seq), [first.seq, first.seq + 1])
     await h.clock.advance(10)
     const settled = F.settlements(h.events)
     assert.equal(settled.length, 1)
@@ -739,6 +740,9 @@ describe('WeatherService', () => {
     assert.equal(h.transport.channelSent.length, 2)
     assert.deepStrictEqual(h.transport.sent, [])
     assert.deepStrictEqual(h.transport.resets, [])
+    // The counter moves past the resend, so the next request does not repeat its `seq`.
+    const next = await h.service.send(WeatherRequest.digest, { to: F.bot })
+    assert.equal(next.seq, first.seq + 2)
   })
 
   it('an answer settles a channel request after one send', async () => {

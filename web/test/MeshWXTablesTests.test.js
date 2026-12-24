@@ -18,7 +18,7 @@ describe('MeshWX tables', () => {
   before(async () => { tables = await sharedTables(); });
 
   test('bundleLoads', () => {
-    assert.equal(tables.protocolVersion, 17, 'protocol.json version is 17 for v5.0 revision 13');
+    assert.equal(tables.protocolVersion, 18, 'protocol.json version 18 lists the code tables');
     assert.equal(tables.offices.length, 127, '125 WFOs, then NHC and WNS (spec §16)');
     assert.equal(tables.stations.length, 2237);
     assert.equal(tables.states.length, 78);
@@ -211,7 +211,7 @@ describe('MeshWX tables', () => {
   });
 
   /**
-   * Revision 13 (protocol.json version 17): the loop is stated by the bundle as well. The wire
+   * Revision 13: the loop is stated by the bundle as well. The wire
    * constants live in `MeshWXWire`, where a decoder reaches them without the bundle; this pins the
    * two to each other, read off the publisher's own file. The detail level of the first draft is
    * gone from both: zoom 0 is the narrowest, and there is no `detail` block.

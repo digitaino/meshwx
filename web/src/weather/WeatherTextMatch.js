@@ -27,6 +27,9 @@ import { WeatherTextAssembly, identityKey } from './WeatherBotState.js'
  * - `>afd`, `>space`, `>hwo`: the subject alone. Space weather and the outlook take no argument;
  *   the discussion's office has no key the kit shows.
  *
+ * A Packed text names the Request it answers (spec §8.1), so its words are read only when its tag is
+ * 0, 0: `WeatherService` matches every other one by the tag.
+ *
  * Evaluated on every chunk against everything received so far, so a reply whose key lies in a
  * chunk that arrives later settles when that chunk does.
  */

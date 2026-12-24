@@ -492,10 +492,11 @@ describe('WeatherService channel traffic', () => {
       { title: 'Request sent', detail: '>part 212 1,4' },
     )
 
-    // Spec §11: waited on for 10 s, then sent once more — the same bytes — and never a third time.
+    // Spec §11: waited on for 10 s, then sent once more under the next `seq`, and never a third time.
     await h.clock.advance(10)
     rows = h.service.trafficLog.entries()
     assert.equal(rows.length, 2)
-    assert.equal(rows[1].hex, rows[0].hex, 'the resend is the same bytes')
+    assert.equal(rows[0].hex.slice(0, 2), '00')
+    assert.equal(rows[1].hex, `01${rows[0].hex.slice(2)}`, 'only the `seq` differs')
   })
 })

@@ -52,6 +52,8 @@ export const MeshWXWire = Object.freeze({
   forecastFixedSize: 12,
   forecastPeriodSize: 5,
   textFixedSize: 8,
+  /** A Text's eight bytes, the table's number and the request tag, before the codes (spec §8.1). */
+  packedTextFixedSize: 12,
   notAvailableSize: 6,
   /**
    * Header, centre, radius, station cap and the office count, before the offices themselves
@@ -73,6 +75,10 @@ export const MeshWXWire = Object.freeze({
   maxTextBytes: 157,
   /** Chunks one reply may be split into. */
   maxTextChunks: 8,
+  /** Longest code of a Packed text table, in bits (spec §8.1). */
+  maxPackedCodeBits: 16,
+  /** Longest token of a Packed text table, in ASCII characters. */
+  maxPackedTokenBytes: 24,
   minPolygonVertices: 3,
   maxPolygonVertices: 30,
   maxAreaRuns: 30,
@@ -216,6 +222,11 @@ export const MeshWXWire = Object.freeze({
    */
   flagTextCut: 0x1,
 
+  // MARK: Request flags nibble (spec §11)
+
+  /** Bit 0: the app reads Packed text, so a text answer may come as type 13. */
+  flagRequestReadsPackedText: 0x1,
+
   // MARK: Data source (spec §2.2, revision 7)
   //
   // Bits 3-2 of the flags nibble, on every type that carries weather. The one exception is a
@@ -351,10 +362,10 @@ export const MeshWXWire = Object.freeze({
 });
 
 /**
- * The eleven structured message types (spec §2.2, high nibble of the type byte), as
+ * The structured message types (spec §2.2, high nibble of the type byte), as
  * `caseName → raw number`.
  *
- * Types 12-15 are free for third-party experiments, so this is deliberately not
+ * Types 12, 14 and 15 are free for third-party experiments, so this is deliberately not
  * exhaustive over the nibble: a decoded header keeps the byte and receivers ignore what
  * they do not know.
  */
@@ -384,6 +395,11 @@ export const MeshWXMessageType = Object.freeze({
    * broadcasts radar on a schedule.
    */
   radar: 11,
+  /**
+   * Spec §8.1: one chunk of a text reply, written as codes of a table in the bundle. Sent only in
+   * answer to a Request that says it reads them.
+   */
+  packedText: 13,
 });
 
 /**
@@ -402,6 +418,7 @@ export const MeshWXTypeNames = Object.freeze({
   9: 'request',
   10: 'area_sweep',
   11: 'radar',
+  13: 'packed_text',
 });
 
 /**

@@ -119,6 +119,12 @@ Everything around the message keeps Swift names: `WeatherStoredWarning` is
 
 `source` is the spec's number (0 unstated, 1 GOES, 2 internet, 3 mixed).
 
+A Packed text chunk (type 13, spec §8.1) decodes to a Text chunk's keys plus `table`, `asker` and
+`ask`, its words already read, under the name `packed_text`. Code that handles a text reply asks
+`MeshWXPackedText.isReadableChunk(message)`, which is true for both types, and the assembly behind
+it (`WeatherTextAssembly`) is one. `text` is `null` when the client does not hold the code table;
+such a chunk is never stored. There is no encoder for the type: only a bot writes it.
+
 ## 6. Strings
 
 All user-facing text comes from the iOS app's `Weather.strings`, converted to
@@ -147,6 +153,11 @@ Swift reads the bundle synchronously on first use. A browser cannot, so:
   returns it. After that every lookup is **synchronous**, exactly as in Swift.
   Wherever Swift has a parameter `tables: MeshWXTables = .shared`, JS has
   `tables = MeshWXTables.shared` in the options object.
+- **The code tables of Packed text** (`text_table_<n>.json`, spec §16.4) load with the others.
+  `MeshWXTables.from` checks each against the SHA-256 in `protocol.json` and drops one that does
+  not match; `textTable({ number })` builds the codes on first use. `readsPackedText` is what a
+  Request may claim (flags bit 0): a client without a table sends the bit clear and gets Text.
+  `decode(bytes)` reads the tables from `MeshWXTables.shared`.
 - **`MeshWXGeometry`** is a class; `MeshWXGeometry.shared` exists from import
   (constructed with the loader given to `MeshWXGeometry.configure(loader)`).
   The two GeoJSON files (14 MB) load only through `await geometry.preload()`

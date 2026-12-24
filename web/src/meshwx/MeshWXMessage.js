@@ -100,6 +100,12 @@
 //   text                          → text
 //   wasCut                        → cut
 //
+// Type 13, MeshWXPackedText (spec §8.1): the fields of type 6, and
+//   table                         → table
+//   asker                         → asker
+//   ask                           → ask
+//   text                          → text           null when this client has no such table
+//
 // Type 7, MeshWXNotAvailable (spec §9) — no `source`:
 //   requestCode                   → request_code   ASCII code of the request's first letter
 //   requestLetter                 → request        that letter
@@ -120,6 +126,7 @@
 //   botID                         → bot
 //   senderPrefix                  → sender         12 lower-case hex characters, not bytes
 //   timestamp                     → ts             Unix SECONDS (every other time is minutes)
+//   readsPackedText               → flags          bit 0
 //   text                          → text
 //
 // Type 10, MeshWXAreaSweep (spec §12):
@@ -883,6 +890,38 @@ export const MeshWXText = Object.freeze({
   },
 });
 
+/**
+ * One chunk of a text reply written as codes of a table (type 13, spec §8.1): a `MeshWXText` once
+ * decoded, with the table's number and the tag of the Request it answers.
+ *
+ * `text` is null when this client does not hold the table. Such a chunk is never shown or stored.
+ */
+export const MeshWXPackedText = Object.freeze({
+  make({ table = 1, asker = 0, ask = 0, ...chunk }) {
+    return { ...MeshWXText.make(chunk), type: 13, name: 'packed_text', table, asker, ask };
+  },
+
+  /** The request tag `{ asker, ask }`, or null for 0, 0: no Request is behind the answer. */
+  tag(message) {
+    if (message.name !== 'packed_text' || (message.asker === 0 && message.ask === 0)) return null;
+    return { asker: message.asker, ask: message.ask };
+  },
+
+  /**
+   * The tag a Request datagram's answer carries, read off its bytes: the first two bytes of the
+   * sender's key as a little-endian number, and the low byte of its `ts`.
+   */
+  tagOfRequest(data) {
+    if (data == null || data.length < MeshWXWire.requestFixedSize) return null;
+    return { asker: data[4] | (data[5] << 8), ask: data[10] };
+  },
+
+  /** Whether a decoded message is a chunk of a text reply with its words, in either form. */
+  isReadableChunk(message) {
+    return message.name === 'text' || (message.name === 'packed_text' && message.text != null);
+  },
+});
+
 // MARK: - Not available
 
 /** Why the bot could not serve a request (spec §9). */
@@ -1032,13 +1071,13 @@ export const MeshWXRequest = Object.freeze({
   /** Every bot on the channel, for an app that has not chosen one (spec §11, §20). */
   anyBot: 0xffff,
 
-  make({ seq, botID, senderPrefix, timestamp, text }) {
+  make({ seq, botID, senderPrefix, timestamp, text, readsPackedText = false }) {
     return {
       seq,
       bot: botID,
       type: 9,
       name: 'request',
-      flags: 0,
+      flags: readsPackedText ? MeshWXWire.flagRequestReadsPackedText : 0,
       sender: typeof senderPrefix === 'string'
         ? senderPrefix.toLowerCase()
         : [...senderPrefix].map((byte) => byte.toString(16).padStart(2, '0')).join(''),
@@ -1052,6 +1091,11 @@ export const MeshWXRequest = Object.freeze({
     return request.bot === MeshWXRequest.anyBot;
   },
 
+  /** The app that sent it reads Packed text (spec §11, flags bit 0). */
+  readsPackedText(request) {
+    return (request.flags & MeshWXWire.flagRequestReadsPackedText) !== 0;
+  },
+
   /** The datagram's bytes, header and all — `MeshWXEncoder.request` under the Swift name. */
   encode(request) {
     return encodeRequest({
@@ -1060,6 +1104,7 @@ export const MeshWXRequest = Object.freeze({
       senderPrefix: request.sender,
       timestamp: request.ts,
       text: request.text,
+      readsPackedText: MeshWXRequest.readsPackedText(request),
     });
   },
 });

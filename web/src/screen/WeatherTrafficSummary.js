@@ -88,6 +88,7 @@ export const WeatherTrafficSummary = Object.freeze({
             : pointName(message.point, tables),
         }
       case 'text':
+      case 'packed_text':
         return {
           title: t('weather.traffic.title.text'),
           detail: join(

@@ -163,6 +163,17 @@ test('a channel request goes out as a flooded datagram whose bytes are the vecto
   await session.stop()
 })
 
+test('flags bit 0 is the one thing that differs when the app reads Packed text', async () => {
+  const { transport, session } = await connectedSession({ channels: await weatherChannels(31) })
+  const weather = new SessionWeatherTransport({ session })
+  const sent = await weather.sendChannelRequest({
+    text: '>d', botID: 0x041d, timestamp: 1_789_660_000_000, seq: 1, readsPackedText: true,
+  })
+  assert.equal(hexString(transport.channelDataSends[0].payload), '011d0491010203040506600bac6a3e64')
+  assert.equal(hexString(sent.data), hexString(transport.channelDataSends[0].payload))
+  await session.stop()
+})
+
 test('a channel request is refused when the firmware is too old', async () => {
   const { session } = await connectedSession({
     firmwareVersion: 10,

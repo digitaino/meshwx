@@ -73,20 +73,20 @@ describe('MeshWX codec', () => {
   });
 
   test('unknownTypeKeepsTheHeaderAndDropsTheBody', () => {
-    // Nibble 13 is in the third-party experimental range (spec §2.2): the bot never sends it, so
+    // Nibble 14 is in the third-party experimental range (spec §2.2): the bot never sends it, so
     // it must be ignored — but `(bot, seq)` tracking still needs it, which is why this is a
     // decode, not an error. (Nibble 12 is free again too: revision 13's detail tile was removed
     // before release, and `radarDetailIsAnUnknownTypeAgain` pins it.)
-    const message = decode(bytes(0x05, 0x7a, 0x4c, 0xd3, 0xaa, 0xbb));
+    const message = decode(bytes(0x05, 0x7a, 0x4c, 0xe3, 0xaa, 0xbb));
     assert.equal(message.seq, 5);
-    assert.equal(message.type, 13);
+    assert.equal(message.type, 14);
     assert.equal(message.name, 'unknown');
     assert.equal(message.flags, 3);
-    assert.deepStrictEqual(message, { seq: 5, bot: 19578, type: 13, name: 'unknown', flags: 3 });
+    assert.deepStrictEqual(message, { seq: 5, bot: 19578, type: 14, name: 'unknown', flags: 3 });
   });
 
   test('unknownTypeHasNoEncoding', () => {
-    const message = decode(bytes(0x05, 0x7a, 0x4c, 0xd3));
+    const message = decode(bytes(0x05, 0x7a, 0x4c, 0xe3));
     assert.throws(() => encode(message), encodeError('outOfRange'));
   });
 
@@ -1516,6 +1516,33 @@ describe('MeshWX codec', () => {
     assert.deepStrictEqual(sweep.scope, [35, 42]);
     assert.deepStrictEqual(sweep.entries, [texasZones], 'entries are alert entries only');
     assert.deepStrictEqual(encode(sweep), data);
+  });
+
+  /** Spec §12.3: the scope is the leading run of packet 0 of a scoped sweep, and nothing else. */
+  test('anEventZeroEntryAnywhereElseIsIgnored', () => {
+    const alert = [3, 42 << 1, 0, 0];
+    const stray = [0, 35 << 1, 0, 0];
+    const sweep = (index, total, ...entries) => decode(Uint8Array.from([
+      1, 0x7a, 0x4c, 0xa0, 0, 0, 0, 0, 34, index, total, ...entries.flat(),
+    ]));
+    const read = (message) => [message.scope, message.entries.map((entry) => entry.event)];
+    assert.deepStrictEqual(read(sweep(0, 0x81, stray, alert)), [[35], [3]]);
+    assert.deepStrictEqual(read(sweep(0, 0x81, stray, alert, stray)), [[35], [3]], 'after an alert');
+    assert.deepStrictEqual(read(sweep(1, 0x82, stray, alert)), [[], [3]], 'past packet 0');
+    assert.deepStrictEqual(read(sweep(0, 0x01, stray, alert)), [[], [3]], 'a national sweep has no scope');
+  });
+
+  /** Spec §2.5: fewer than three vertices is not an area. */
+  test('aPolygonOfFewerThanThreeVerticesIsRefused', () => {
+    const fixed = [1, 0x7a, 0x4c, 0x10, 3, 35, 42, 0, 0x60, 0x0b, 0xac, 0x01, 0x02, 0, 0];
+    const vertices = (count) => [count, ...new Array(6 + 4 * Math.max(0, count - 1)).fill(1)];
+    for (const count of [0, 1, 2]) {
+      assert.throws(
+        () => decode(Uint8Array.from([...fixed, ...vertices(count)])),
+        (error) => error.kind === 'polygonTooShort' && error.count === count,
+      );
+    }
+    assert.equal(decode(Uint8Array.from([...fixed, ...vertices(3)])).polygon.length, 3);
   });
 
   /** A national sweep encodes to exactly the bytes it always did: no bit, no entries. */

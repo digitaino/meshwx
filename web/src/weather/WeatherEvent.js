@@ -18,7 +18,7 @@ export const WeatherRequestTransportKind = Object.freeze({
  * A request the app has on the air, waiting for the bot's answer on `#meshwx`.
  *
  * `{ id, request, botID, botPublicKey, sentAt, transportKind, attempt, timestamp, seq,
- *    ackCodes, botRadioReceived }`
+ *    ackCodes, botRadioReceived, readsPackedText, tags }`
  *
  * - `sentAt`, `timestamp`: milliseconds (PORTING.md §3).
  * - `attempt`: 0 for the first transmission, 1 for the one retry spec §14 allows; on the DM
@@ -27,14 +27,18 @@ export const WeatherRequestTransportKind = Object.freeze({
  * - `timestamp`: the timestamp on the wire, the same for every transmission: with attempt 0 then
  *   1 the retry is one message sent again to the bot's radio, and the same request to the bot. A
  *   Request datagram carries it as its `ts`, which is exactly what makes a resend a copy.
- * - `seq`: the sender's own sequence number, on a channel request only (spec §11), repeated on
- *   the resend. 0 and meaningless for a DM.
+ * - `seq`: the sender's own sequence number, on a channel request only (spec §11), that
+ *   of the latest transmission: the resend takes the next one. 0 and meaningless for a DM.
  * - `ackCodes`: the ACK codes the radio expects back, one per transmission, each a lower-case
  *   hex string of the `Uint8Array` the transport returned. Empty for a channel request: a
  *   datagram has no acknowledgement. (Swift holds a `Set<Data>`; PORTING.md §3 makes a persisted
  *   or boundary-crossing set an array of strings, and hex is how `Data` reads.)
  * - `botRadioReceived`: the radio confirmed (an ACK for either transmission) that the bot's radio
  *   received the request. Says nothing about the answer, and never true for a channel request.
+ * - `readsPackedText`: the Request datagram on the air says this app reads Packed text (spec §11,
+ *   flags bit 0). False for a DM, and once the request has been sent again to get a Text.
+ * - `tags`: the request tags `{ asker, ask }` whose Packed text answers this request (spec §19.3):
+ *   its own, and those of the same request sent to this bot in the two minutes before it.
  */
 export const WeatherPendingRequest = {
   make({
@@ -48,7 +52,9 @@ export const WeatherPendingRequest = {
     timestamp = null,
     seq = 0,
     ackCodes = [],
-    botRadioReceived = false
+    botRadioReceived = false,
+    readsPackedText = false,
+    tags = []
   }) {
     return {
       id,
@@ -61,7 +67,9 @@ export const WeatherPendingRequest = {
       timestamp: timestamp ?? sentAt,
       seq,
       ackCodes,
-      botRadioReceived
+      botRadioReceived,
+      readsPackedText,
+      tags
     }
   }
 }
@@ -100,6 +108,11 @@ export const WeatherRequestOutcome = Object.freeze({
   timedOut({ botWasHeard, botRadioReceived = false }) {
     return { kind: 'timedOut', botWasHeard, botRadioReceived }
   },
+  /**
+   * The bot answers with a code table this app does not have, even when asked for a plain Text
+   * (spec §19.5): only a newer app can read it.
+   */
+  updateNeeded: Object.freeze({ kind: 'updateNeeded' }),
   /** The radio refused the DM (no such contact, not connected, …). */
   failed(reason) { return { kind: 'failed', value: reason } }
 })

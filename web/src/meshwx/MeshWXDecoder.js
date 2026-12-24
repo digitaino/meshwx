@@ -11,6 +11,7 @@
 
 import { MeshWXWire, MeshWXMessageType, MeshWXTypeNames, MeshWXHeader } from './MeshWXWire.js';
 import { MeshWXCompass } from './MeshWXMessage.js';
+import { MeshWXTables } from './MeshWXTables.js';
 
 /**
  * Why a v5 datagram could not be decoded.
@@ -19,14 +20,18 @@ import { MeshWXCompass } from './MeshWXMessage.js';
  * an app has for a bad packet is the log line: the radio is gone by then and the bot will not
  * repeat itself on request.
  *
- * `kind` is `'truncated'` (with `what`, `need`, `have`), `'badUTF8'`, `'radarTreeTruncated'` or
- * `'radarBoundsOutsideGrid'`.
+ * `kind` is `'truncated'` (with `what`, `need`, `have`), `'badUTF8'`, `'packedTextTruncated'`,
+ * `'polygonTooShort'`, `'radarTreeTruncated'` or `'radarBoundsOutsideGrid'`.
  */
 export class MeshWXDecodeError extends Error {
   constructor(kind, details = {}) {
     let message;
     if (kind === 'truncated') {
       message = `truncated ${details.what}: need ${details.need} bytes, have ${details.have}`;
+    } else if (kind === 'packedTextTruncated') {
+      message = 'the packed text ends inside an escaped byte';
+    } else if (kind === 'polygonTooShort') {
+      message = `a warning polygon of ${details.count} vertices`;
     } else if (kind === 'radarTreeTruncated') {
       message = `the radar quadtree ran out of bits after ${details.bits}`;
     } else if (kind === 'radarBoundsOutsideGrid') {
@@ -52,6 +57,16 @@ export class MeshWXDecodeError extends Error {
    */
   static badUTF8() {
     return new MeshWXDecodeError('badUTF8', {});
+  }
+
+  /** A Packed text chunk ended inside the eight bits after an ESCAPE (spec §8.1). */
+  static packedTextTruncated() {
+    return new MeshWXDecodeError('packedTextTruncated', {});
+  }
+
+  /** A Warning's polygon had fewer than the three vertices an area needs (spec §2.5). */
+  static polygonTooShort({ count }) {
+    return new MeshWXDecodeError('polygonTooShort', { count });
   }
 
   /**
@@ -127,10 +142,12 @@ function unsignedOrNull(byte) {
 }
 
 const UTF8 = new TextDecoder('utf-8', { fatal: true });
+/** For Packed text, whose chunks are the bot's exact bytes: a leading U+FEFF is text, not a mark. */
+const UTF8_EXACT = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
-function utf8(bytes) {
+function utf8(bytes, decoder = UTF8) {
   try {
-    return UTF8.decode(bytes);
+    return decoder.decode(bytes);
   } catch {
     throw MeshWXDecodeError.badUTF8();
   }
@@ -195,8 +212,9 @@ function decodeAreas(bytes, offset) {
 function decodePolygon(bytes, offset) {
   need(bytes, offset + 1, 'polygon count');
   const count = bytes[offset];
+  if (count < MeshWXWire.minPolygonVertices) throw MeshWXDecodeError.polygonTooShort({ count });
   let cursor = offset + 1;
-  const deltaCount = Math.max(0, count - 1);
+  const deltaCount = count - 1;
   need(bytes, cursor + 6 + 4 * deltaCount, 'polygon');
 
   let latUnits = i24(bytes, cursor);
@@ -440,6 +458,38 @@ function decodeText(bytes, header) {
   };
 }
 
+// MARK: - Packed text (type 13, spec §8.1)
+
+/**
+ * A Text chunk whose words are codes of a table: the same fields at the same offsets, then the
+ * table's number and the request tag. `text` is null when `tables` has no such table: the rest is
+ * still read, because the tag says whether this phone has to ask again.
+ */
+function decodePackedText(bytes, header, { tables }) {
+  need(bytes, MeshWXWire.packedTextFixedSize, 'packed_text');
+  const number = bytes[8];
+  const table = tables.textTable({ number });
+  let text = null;
+  if (table != null) {
+    const body = table.decode(bytes, MeshWXWire.packedTextFixedSize);
+    if (body == null) throw MeshWXDecodeError.packedTextTruncated();
+    text = utf8(body, UTF8_EXACT);
+  }
+  return {
+    ...header,
+    subject: bytes[4],
+    group: bytes[5],
+    idx: bytes[6],
+    total: bytes[7],
+    table: number,
+    asker: u16(bytes, 9),
+    ask: bytes[11],
+    text,
+    cut: (header.flags & MeshWXWire.flagTextCut) !== 0,
+    source: source(header),
+  };
+}
+
 // MARK: - Not available (type 7, spec §9)
 
 function decodeNotAvailable(bytes, header) {
@@ -516,9 +566,9 @@ function decodeRequest(bytes, header) {
  *   is not simply "packet 0 carried scope entries".
  * - `scope`, the state indices the leading `event = 0` entries name. They are lifted out of
  *   `entries` here and put back, first, by the encoder, so `entries` is **alert entries only**
- *   and nothing downstream has to remember that event 0 is not an event. Only the leading run is
- *   lifted: the bot sorts them before every alert entry (§12), and stopping at the first alert
- *   entry is what makes the re-encode byte-identical for any input, well formed or not.
+ *   and nothing downstream has to remember that event 0 is not an event. Only the leading run of
+ *   packet 0 of a scoped sweep is the scope; an `event = 0` entry anywhere else is malformed and
+ *   is ignored (spec §12.3).
  */
 function decodeAreaSweep(bytes, header) {
   need(bytes, MeshWXWire.areaSweepFixedSize, 'area sweep');
@@ -526,9 +576,11 @@ function decodeAreaSweep(bytes, header) {
     (bytes.length - MeshWXWire.areaSweepFixedSize) / MeshWXWire.areaSweepEntrySize,
   );
 
+  const totalByte = bytes[10];
+  const isScoped = (totalByte & MeshWXWire.sweepScopedBit) !== 0;
   const scope = [];
   const entries = [];
-  let isLeading = true;
+  let isLeading = isScoped && bytes[9] === 0;
   let offset = MeshWXWire.areaSweepFixedSize;
   for (let index = 0; index < count; index += 1) {
     const event = bytes[offset];
@@ -536,10 +588,10 @@ function decodeAreaSweep(bytes, header) {
     const packed = u16(bytes, offset + 2);
     const state = stateByte >> MeshWXWire.sweepStateShift;
     offset += MeshWXWire.areaSweepEntrySize;
-    if (isLeading && event === MeshWXWire.sweepScopeEvent) {
+    if (event === MeshWXWire.sweepScopeEvent) {
       // `XXZ000`, the Weather Service's own way of writing "all of state XX": kind zone,
       // start 0, run 1. Only the state index carries meaning, and only it is kept.
-      scope.push(state);
+      if (isLeading) scope.push(state);
       continue;
     }
     isLeading = false;
@@ -553,7 +605,6 @@ function decodeAreaSweep(bytes, header) {
       run: (packed >> MeshWXWire.sweepRunShift) + 1,
     });
   }
-  const totalByte = bytes[10];
   return {
     ...header,
     built_min: u32(bytes, 4),
@@ -563,7 +614,7 @@ function decodeAreaSweep(bytes, header) {
     entries,
     cut: (header.flags & MeshWXWire.flagSweepCut) !== 0,
     advisories: (header.flags & MeshWXWire.flagSweepAdvisories) !== 0,
-    scoped: (totalByte & MeshWXWire.sweepScopedBit) !== 0,
+    scoped: isScoped,
     scope,
     source: source(header),
   };
@@ -675,6 +726,7 @@ const DECODERS = {
   [MeshWXMessageType.request]: decodeRequest,
   [MeshWXMessageType.areaSweep]: decodeAreaSweep,
   [MeshWXMessageType.radar]: decodeRadar,
+  [MeshWXMessageType.packedText]: decodePackedText,
 };
 
 /**
@@ -684,13 +736,16 @@ const DECODERS = {
  * Deliberately no upper-bound check: the reference decoder has none, and a bot that one day
  * overruns the 165-byte budget by a byte should still get its text read rather than dropped.
  * The *encoder* enforces the limit, which is where it matters.
+ *
+ * `tables` supplies the code tables of Packed text and nothing else: no other type needs the
+ * bundle to be decoded.
  */
-export function decode(bytes) {
+export function decode(bytes, { tables = MeshWXTables.shared } = {}) {
   const data = toBytes(bytes);
   const header = headerOf(data);
   const handler = DECODERS[header.type];
   if (handler == null) return header;
-  return handler(data, header);
+  return handler(data, header, { tables });
 }
 
 /**

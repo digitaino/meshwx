@@ -39,24 +39,29 @@ export const MAX_REQUEST_TEXT_BYTES = 40
 /**
  * The Request datagram's bytes, header and all (spec §11):
  *
- *   `[seq:1][bot u16 LE:2][(type << 4) | flags = 0x90 :1][sender:6][ts u32 LE:4][text ≤ 40]`
+ *   `[seq:1][bot u16 LE:2][(type << 4) | flags :1][sender:6][ts u32 LE:4][text ≤ 40]`
  *
  * The codec's own encoder; `request_digest` in `docs/meshwx_v5_vectors.json` is the check.
  *
  * @param {object} args
- * @param {number} args.seq the sender's counter, repeated on a resend
+ * @param {number} args.seq the sender's counter, one more for every send, a resend included
  * @param {number} args.botID the bot asked; `0xFFFF` asks them all
  * @param {Uint8Array} args.senderPrefix the first six bytes of this radio's public key
  * @param {number} args.timestamp Unix **seconds** (not milliseconds); a resend repeats it
  * @param {string} args.text the §14 request, starting with `>`
+ * @param {boolean} [args.readsPackedText] flags bit 0: a text answer may come as Packed text
  */
-export function encodeRequestDatagram({ seq, botID, senderPrefix, timestamp, text }) {
+export function encodeRequestDatagram({
+  seq, botID, senderPrefix, timestamp, text, readsPackedText = false,
+}) {
   if (senderPrefix.length !== REQUEST_SENDER_PREFIX_SIZE) {
     throw new RangeError(
       `request sender prefix must be ${REQUEST_SENDER_PREFIX_SIZE} bytes, got ${senderPrefix.length}`,
     )
   }
-  return MeshWXEncoder.request({ seq: seq & 0xff, bot: botID & 0xffff, senderPrefix, timestamp: timestamp >>> 0, text })
+  return MeshWXEncoder.request({
+    seq: seq & 0xff, bot: botID & 0xffff, senderPrefix, timestamp: timestamp >>> 0, text, readsPackedText,
+  })
 }
 
 // MARK: - The transport
@@ -164,11 +169,13 @@ export class SessionWeatherTransport {
    * @param {number} args.botID the bot asked, the first two bytes of its public key
    * @param {number} args.timestamp milliseconds; the request's own time, repeated byte for
    *   byte on the one resend
-   * @param {number} args.seq the **sender's** counter, likewise repeated on the resend
+   * @param {number} args.seq the **sender's** counter, one more for every send, the resend
+   *   included
+   * @param {boolean} [args.readsPackedText] flags bit 0, kept on the resend
    * @returns {Promise<{ channelIndex: number, dataType: number, data: Uint8Array }>} the
    *   datagram as it went out
    */
-  async sendChannelRequest({ text, botID, timestamp, seq }) {
+  async sendChannelRequest({ text, botID, timestamp, seq, readsPackedText = false }) {
     if (!(await this.#channelDataSupported())) {
       throw WeatherTransportError.channelRequestsUnavailable(
         "the radio's firmware is older than v1.15.0 and has no send-channel-data command",
@@ -193,6 +200,7 @@ export class SessionWeatherTransport {
       senderPrefix: key.slice(0, REQUEST_SENDER_PREFIX_SIZE),
       timestamp: Math.floor(timestamp / 1000),
       text,
+      readsPackedText,
     })
 
     await this.#session.sendChannelData({

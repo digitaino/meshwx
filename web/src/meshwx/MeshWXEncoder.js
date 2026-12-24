@@ -747,8 +747,11 @@ function senderBytes(senderPrefix) {
  * - `senderPrefix`: the first six bytes of this phone's public key, as bytes or 12 hex chars.
  * - `timestamp`: Unix seconds on the sender's clock; a resend repeats it.
  * - `text`: the §14 request, starting with `>`.
+ * - `readsPackedText`: flags bit 0, a text answer may come as Packed text (spec §8.1).
  */
-export function request({ seq, bot, senderPrefix, timestamp, text: body }) {
+export function request({
+  seq, bot, senderPrefix, timestamp, text: body, readsPackedText = false,
+}) {
   const sender = senderBytes(senderPrefix);
   const encoded = TEXT_ENCODER.encode(body);
   if (!String(body).startsWith('>') || encoded.length <= 1) throw MeshWXEncodeError.emptyRequest();
@@ -756,7 +759,12 @@ export function request({ seq, bot, senderPrefix, timestamp, text: body }) {
     throw MeshWXEncodeError.oversize({ what: 'request text', bytes: encoded.length });
   }
   const writer = new Writer();
-  writeHeader(writer, { seq, bot, rawType: MeshWXMessageType.request, flags: 0 });
+  writeHeader(writer, {
+    seq,
+    bot,
+    rawType: MeshWXMessageType.request,
+    flags: readsPackedText ? MeshWXWire.flagRequestReadsPackedText : 0,
+  });
   writer.push(sender);
   writer.u32(requireRange(timestamp, 0, 0xffff_ffff, 'ts'));
   writer.push(encoded);
@@ -1081,7 +1089,12 @@ export function encode(message) {
       });
     case MeshWXMessageType.request:
       return request({
-        seq, bot, senderPrefix: message.sender, timestamp: message.ts, text: message.text,
+        seq,
+        bot,
+        senderPrefix: message.sender,
+        timestamp: message.ts,
+        text: message.text,
+        readsPackedText: (message.flags & MeshWXWire.flagRequestReadsPackedText) !== 0,
       });
     case MeshWXMessageType.areaSweep:
       return areaSweep({

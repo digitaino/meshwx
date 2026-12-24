@@ -126,6 +126,11 @@ export const WeatherStateChange = Object.freeze({
    * comes before its `warningStored`.
    */
   futureTimeRejected({ minutes }) { return { kind: 'futureTimeRejected', minutes } },
+  /**
+   * A Packed text chunk written with a code table this client does not have (spec §8.1): not
+   * stored, so nothing shows it. `WeatherService` asks again for the Text when it was its answer.
+   */
+  textTableMissing({ group, table }) { return { kind: 'textTableMissing', group, table } },
   unknownType({ rawType }) { return { kind: 'unknownType', rawType } }
 })
 
@@ -311,6 +316,11 @@ export const WeatherStateReducer = {
         break
       case 'text':
         changes.push(storeText(message, { state, receivedAt, source }))
+        break
+      case 'packed_text':
+        changes.push(message.text == null
+          ? WeatherStateChange.textTableMissing({ group: message.group, table: message.table })
+          : storeText(message, { state, receivedAt, source }))
         break
       case 'coverage':
         changes.push(storeCoverage(message, { state, receivedAt, isOutOfOrder }))
@@ -1142,21 +1152,37 @@ function storeForecast(forecast, { state, receivedAt, source }) {
 
 // MARK: - Text
 
+/**
+ * Whether a chunk, Text or Packed text, belongs to the reply held under its group byte: the same
+ * subject and chunk count, the same table and request tag (null for a Text, so the two types never
+ * mix), and for a Packed text no later than a `>part` can still bring it (spec §17.4): the bot's
+ * ten minutes, and one more for the answer to travel.
+ */
+function isSameReply(chunk, { as: held, receivedAt }) {
+  if (held.subject !== chunk.subject || held.total !== chunk.total) return false
+  if ((held.table ?? null) !== (chunk.table ?? null)) return false
+  if (chunk.table == null) return true
+  return held.asker === chunk.asker && held.ask === chunk.ask
+    && (receivedAt - held.firstReceivedAt) / 1000 <= MeshWXWire.partsCacheSeconds + 60
+}
+
 function storeText(chunk, { state, receivedAt, source }) {
   const key = String(chunk.group)
   const held = state.texts[key]
   let assembly
-  if (held != null && held.subject === chunk.subject && held.total === chunk.total) {
+  if (held != null && isSameReply(chunk, { as: held, receivedAt })) {
     assembly = { ...held, chunks: { ...held.chunks } }
   } else {
-    // A different subject or chunk count under the same group byte is a new reply that
-    // happens to reuse the byte (it wraps with `seq`); start over.
+    // Another reply that happens to reuse the group byte (it wraps with `seq`); start over.
     assembly = WeatherTextAssembly.make({
       subject: chunk.subject,
       group: chunk.group,
       total: chunk.total,
       firstReceivedAt: receivedAt,
-      lastReceivedAt: receivedAt
+      lastReceivedAt: receivedAt,
+      table: chunk.table ?? null,
+      asker: chunk.asker ?? null,
+      ask: chunk.ask ?? null
     })
   }
   assembly.chunks[String(chunk.idx)] = chunk.text

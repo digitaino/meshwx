@@ -257,6 +257,10 @@ export const WeatherStoredForecast = {
  * `wasCut` is spec §8 revision 7: any chunk said the product was longer than 8 packets and the
  * bot dropped the tail. Not the same claim as a hole in `orderedChunks` — a hole is a chunk the
  * air ate, and asking again may fill it.
+ *
+ * A Packed text reply (spec §8.1) is held as the same assembly, its chunks already words. `table`,
+ * `asker` and `ask` are what its chunks carried, null for a Text: they tell one reply from another
+ * under a reused group byte.
  */
 export const WeatherTextAssembly = {
   make({
@@ -268,9 +272,15 @@ export const WeatherTextAssembly = {
     lastReceivedAt,
     request = null,
     source = UNSTATED_SOURCE,
-    wasCut = false
+    wasCut = false,
+    table = null,
+    asker = null,
+    ask = null
   }) {
-    return { subject, group, total, chunks, firstReceivedAt, lastReceivedAt, request, source, wasCut }
+    return {
+      subject, group, total, chunks, firstReceivedAt, lastReceivedAt, request, source, wasCut,
+      table, asker, ask
+    }
   },
 
   decode(json) {
@@ -285,7 +295,11 @@ export const WeatherTextAssembly = {
       // Both arrived with revision 7. A reply saved before them is still the reply that was
       // received; it just says nothing about where it came from or whether it was cut.
       source: json.source ?? UNSTATED_SOURCE,
-      wasCut: json.wasCut ?? false
+      wasCut: json.wasCut ?? false,
+      // Absent for a Text, and in state saved by a build that read only Text.
+      table: json.table ?? null,
+      asker: json.asker ?? null,
+      ask: json.ask ?? null
     }
   },
 

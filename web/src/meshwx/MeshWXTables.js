@@ -21,6 +21,7 @@ import { zipCodeIn, parseZipRows } from './MeshWXZips.js';
 // MeshWXSeverity is declared in MeshWXPresentation.swift and used here, exactly as in Swift.
 // The import is cyclic and safe: nothing below touches it at module-evaluation time.
 import { MeshWXSeverity } from './MeshWXPresentation.js';
+import { MeshWXTextTable } from './MeshWXTextTable.js';
 
 // MARK: - Geography
 
@@ -285,15 +286,48 @@ export class MeshWXTables {
 
     this._zipRows = parseZipRows(zipsFile);
     this._zipTableLoaded = zipsFile != null;
+
+    /** Table number → its parsed file until first use, then the `MeshWXTextTable`, or null. */
+    this._textTables = new Map();
+    for (const number of MeshWXTables.textTableNumbers) {
+      const file = files[`text_table_${number}`];
+      if (file != null) this._textTables.set(number, file);
+    }
+  }
+
+  // MARK: - Packed text (spec §8.1, §16.4)
+
+  /** The code tables this client ships, by number. A table never changes; a new one is added here. */
+  static get textTableNumbers() {
+    return [1];
+  }
+
+  /** The code table with that number, built on first use; null when this client has none. */
+  textTable({ number }) {
+    const held = this._textTables.get(number) ?? null;
+    if (held == null || held instanceof MeshWXTextTable) return held;
+    let table = null;
+    try {
+      const built = new MeshWXTextTable(held);
+      if (built.number === number) table = built;
+    } catch { /* not a table: the same as not having it */ }
+    this._textTables.set(number, table);
+    return table;
+  }
+
+  /** Whether any code table is held, which is what a Request may claim (spec §11, flags bit 0). */
+  get readsPackedText() {
+    return MeshWXTables.textTableNumbers.some((number) => this.textTable({ number }) != null);
   }
 
   // MARK: - Loading
 
-  /** The nine bundle files this reads, in load order. */
+  /** The bundle files this reads, in load order. */
   static get bundleFiles() {
     return [
       'protocol', 'index', 'stations', 'pfm_points', 'places',
       'zones', 'counties', 'wfos', 'zips',
+      ...MeshWXTables.textTableNumbers.map((number) => `text_table_${number}`),
     ];
   }
 
@@ -309,6 +343,15 @@ export class MeshWXTables {
       } catch {
         files[name] = null;
       }
+    }));
+    // A code table that is not the published one decodes to readable nonsense, so it is left out:
+    // the client then reads Text, as one without the file does.
+    const listed = files.protocol?.v5?.packed_text?.tables ?? [];
+    await Promise.all(MeshWXTables.textTableNumbers.map(async (number) => {
+      const name = `text_table_${number}`;
+      const entry = listed.find((one) => one.table === number);
+      if (files[name] == null) return;
+      if (entry == null || !(await MeshWXTextTable.isPublished(files[name], entry))) files[name] = null;
     }));
     return new MeshWXTables(files);
   }

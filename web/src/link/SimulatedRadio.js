@@ -10,7 +10,7 @@
 // The slot is 31 of 40, where the owner's own radio keeps `#meshwx`: the first cut of the iOS
 // tool scanned only slots 0 to 7 and every request fell back to a DM.
 import { FakeRadioTransport, makeFakeContact } from '../radio/index.js'
-import { decode } from '../meshwx/index.js'
+import { MeshWXRequest, decode, hexToBytes } from '../meshwx/index.js'
 import { WeatherChannel } from '../weather/index.js'
 import { RemoteBotWeatherTransport } from './RemoteBotWeatherTransport.js'
 
@@ -54,7 +54,10 @@ export async function makeSimulatedRadio({ withWeatherChannel = true, log = () =
       const message = decode(payload)
       if (message.name !== 'request') return
       log(`simulated radio: flooding ${message.text}`)
-      bridge.sendChannelRequest({ text: message.text, botID: message.bot, seq: message.seq }).catch((error) => log(`simulated radio: ${error.message}`))
+      bridge.sendChannelRequest({
+        text: message.text, botID: message.bot, seq: message.seq, timestamp: message.ts * 1000,
+        readsPackedText: MeshWXRequest.readsPackedText(message), senderPrefix: hexToBytes(message.sender),
+      }).catch((error) => log(`simulated radio: ${error.message}`))
     } catch (error) { log(`simulated radio: undecodable datagram (${error.message})`) }
   })
   return radio

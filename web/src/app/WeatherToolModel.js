@@ -1668,7 +1668,8 @@ export class WeatherToolModel {
     switch (outcome.kind) {
       case 'answered': settled = WeatherRequestLogEntry.Outcome.answered; break
       case 'timedOut': settled = WeatherRequestLogEntry.Outcome.noAnswer; break
-      case 'notAvailable': settled = WeatherRequestLogEntry.Outcome.notAvailable; break
+      case 'notAvailable':
+      case 'updateNeeded': settled = WeatherRequestLogEntry.Outcome.notAvailable; break
       case 'failed': settled = WeatherRequestLogEntry.Outcome.refused; break
       default: return
     }

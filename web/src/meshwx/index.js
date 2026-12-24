@@ -35,6 +35,7 @@ export {
   MeshWXForecast,
   MeshWXTextSubject,
   MeshWXText,
+  MeshWXPackedText,
   MeshWXNotAvailableReason,
   MeshWXNotAvailable,
   MeshWXCoverage,
@@ -65,6 +66,8 @@ export {
   MeshWXEventName,
   MeshWXNamedArea,
 } from './MeshWXTables.js';
+
+export { MeshWXTextTable } from './MeshWXTextTable.js';
 
 export { MeshWXPlaceNames } from './MeshWXPlaceNames.js';
 

@@ -333,6 +333,8 @@ export const WeatherCopy = Object.freeze({
           return t('weather.areaMap.busy', source)
         }
         return WeatherCopy.notAvailable(outcome.value, { source: sourceStart })
+      case 'updateNeeded':
+        return t('web.request.updateNeeded', sourceStart)
       case 'failed':
         return t('weather.request.failed', time(at))
       default:

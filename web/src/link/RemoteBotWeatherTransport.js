@@ -11,7 +11,8 @@
 //   Each frame becomes the channel datagram the service expects, on `channelIndex`.
 // - `POST /api/bridge/request`: `{"text": ">o KAUS"}` run through the same handler a DM takes, so
 //   the bot's own spacing and hourly budget apply. **Its answer goes on the real air** and
-//   therefore also arrives on the stream.
+//   therefore also arrives on the stream. A Request that says it reads Packed text posts
+//   `"packed": true` with its `sender` and `ts`, which are what the answer's tag is made of.
 //
 // What it fakes, and why that is honest enough for development:
 //
@@ -21,6 +22,7 @@
 //   A request the bot refused gets none, so it times out the way an unanswered one does.
 // - **SNR** is a plausible constant: there is no radio to measure.
 
+import { MeshWXEncoder, MeshWXWire, bytesToHex } from '../meshwx/index.js'
 import { WeatherBot, WeatherChannel } from '../weather/index.js'
 
 const FIRST_RETRY_MS = 500
@@ -53,6 +55,8 @@ export class RemoteBotWeatherTransport {
     this.reader = null          // AbortController of the running feed
     this.ackCounter = 0
     this.feedOpen = false
+    /** Stands in for the radio's key, which only a radio has: the tag needs somebody's. */
+    this.senderPrefix = globalThis.crypto.getRandomValues(new Uint8Array(MeshWXWire.requestSenderPrefixSize))
   }
 
   // MARK: WeatherTransport
@@ -86,9 +90,20 @@ export class RemoteBotWeatherTransport {
     return code
   }
 
-  async sendChannelRequest({ text, botID, seq }) {
-    const accepted = await this.#post(text)
+  /** `senderPrefix` is the asking radio's, when there is one (`SimulatedRadio`). */
+  async sendChannelRequest({
+    text, botID, timestamp, seq, readsPackedText = false, senderPrefix = this.senderPrefix,
+  }) {
+    const ts = Math.floor(timestamp / 1000)
+    const accepted = await this.#post(text, readsPackedText
+      ? { packed: true, sender: bytesToHex(senderPrefix), ts }
+      : {})
     this.log(`bridge took channel request ${text} for bot ${botID} seq ${seq}: accepted=${accepted}`)
+    return {
+      channelIndex: RemoteBotWeatherTransport.channelIndex,
+      dataType: MESHWX_DATA_TYPE,
+      data: MeshWXEncoder.request({ seq, bot: botID, senderPrefix, timestamp: ts, text, readsPackedText }),
+    }
   }
 
   async channelSecret({ at }) {
@@ -105,11 +120,11 @@ export class RemoteBotWeatherTransport {
 
   // MARK: Requests
 
-  async #post(text) {
+  async #post(text, extra = {}) {
     const response = await this.fetch(`${this.baseURL}/api/bridge/request`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-bridge-client': this.clientID },
-      body: JSON.stringify({ text, client: this.clientID }),
+      body: JSON.stringify({ text, client: this.clientID, ...extra }),
     })
     if (!response.ok) throw new Error(`bridge answered ${response.status}`)
     const body = await response.json().catch(() => ({}))

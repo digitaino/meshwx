@@ -6,6 +6,7 @@
 // Every message here is a **decoded wire object** built by hand, exactly the `decoded` JSON of
 // `docs/meshwx_v5_vectors.json` (PORTING.md §5), so these suites never wait on the codec.
 
+import { MeshWXEncoder, MeshWXWire } from '../../src/meshwx/index.js'
 import { WeatherBot } from '../../src/weather/WeatherBot.js'
 import { WeatherChannel } from '../../src/weather/WeatherChannel.js'
 import { WeatherTransportError } from '../../src/weather/WeatherService.js'
@@ -359,6 +360,8 @@ export class FakeWeatherTransport {
     this.sent = []
     /** The Request datagrams the service flooded on `#meshwx`, in order (spec §11). */
     this.channelSent = []
+    /** The first six bytes of this fake radio's key. */
+    this.senderPrefix = Uint8Array.from([0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6])
     /** The routes the service asked the radio to forget, in order: one per flood attempt. */
     this.resets = []
     this.failNextSend = false
@@ -428,7 +431,7 @@ export class FakeWeatherTransport {
     return ackCode
   }
 
-  async sendChannelRequest({ text: body, botID: to, timestamp, seq }) {
+  async sendChannelRequest({ text: body, botID: to, timestamp, seq, readsPackedText = false }) {
     if (!this.channelRequestsSupported) {
       this.channelRequestsRefused += 1
       throw WeatherTransportError.channelRequestsUnavailable('the fake radio has no #meshwx slot')
@@ -437,7 +440,15 @@ export class FakeWeatherTransport {
       this.failNextSend = false
       throw new Error('deviceError(1)')
     }
-    this.channelSent.push({ text: body, botID: to, timestamp, seq })
+    this.channelSent.push({ text: body, botID: to, timestamp, seq, readsPackedText })
+    return {
+      channelIndex: 3,
+      dataType: MeshWXWire.dataType,
+      data: MeshWXEncoder.request({
+        seq, bot: to, senderPrefix: this.senderPrefix, timestamp: Math.floor(timestamp / 1000),
+        text: body, readsPackedText
+      })
+    }
   }
 
   setChannelRequestsSupported(supported) { this.channelRequestsSupported = supported }

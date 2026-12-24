@@ -5,7 +5,7 @@
 // value, the error, and the service.
 
 import {
-  MeshWXAreaRun, MeshWXEncoder, MeshWXGeo, MeshWXRadar, MeshWXRadarTile, MeshWXTables, MeshWXWire,
+  MeshWXAreaRun, MeshWXEncoder, MeshWXGeo, MeshWXPackedText, MeshWXRadar, MeshWXRadarTile, MeshWXTables, MeshWXWire,
   decode as decodeMessage
 } from '../meshwx/index.js'
 import { WeatherBot } from './WeatherBot.js'
@@ -98,13 +98,15 @@ export class WeatherTransportError extends Error {
  *       A plain-text DM to a public key with `timestamp` (ms) and `attempt` on the wire as
  *       given, returning the ACK code the radio expects back for this transmission. A resend
  *       passes the first send's timestamp with the next attempt.
- *   async sendChannelRequest({ text, botID, timestamp, seq })
+ *   async sendChannelRequest({ text, botID, timestamp, seq, readsPackedText })
  *       -> { channelIndex, dataType, data } | void
  *       The same `>` text as a Request datagram, flooded on `#meshwx` (spec §11). Nothing comes
  *       back from the air: a datagram has no acknowledgement — the answer on the channel is the
- *       acknowledgement. A transport that builds the datagram itself returns it, so the traffic
- *       log holds the bytes that actually went out; one that only forwards the text (the bridge,
- *       the replay) returns nothing and the service encodes the Request it stands for. Throws
+ *       acknowledgement. `readsPackedText` is the Request's flags bit 0. A transport that builds
+ *       the datagram itself returns it, so the traffic log holds the bytes that actually went
+ *       out and the service knows the tag a Packed text answer will carry (spec §8.1); one that
+ *       only forwards the text (the replay) returns nothing and the service encodes the Request
+ *       it stands for. Throws
  *       `WeatherTransportError` with kind `channelRequestsUnavailable` when this radio cannot
  *       send one at all, which is the service's cue to fall back to the DM ladder.
  *   async resetPath({ to })
@@ -151,8 +153,8 @@ export class WeatherService {
   static answerTimeout = 15
   /**
    * Spec §11 / §19: a Request datagram is waited on for 10 s, then sent once more — the same
-   * bytes, same `ts`, same `seq` — and never a third time. Shorter than the DM's 15 s because
-   * a flood needs no route: an answer that is coming arrives in one to three seconds.
+   * text and `ts` under the next `seq` — and never a third time. Shorter than the DM's 15 s
+   * because a flood needs no route: an answer that is coming arrives in one to three seconds.
    */
   static channelAnswerTimeout = 10
   /**
@@ -177,6 +179,11 @@ export class WeatherService {
    * (spec §6, revision 8): Dayton's nearest bundled station, Wright-Patterson AFB, never reports.
    */
   static observationSubstituteKilometres = 40
+  /**
+   * How long the bot takes the same text under a new `ts` as a copy of the earlier request, whose
+   * answer then carries the earlier `ts` in its tag (spec §19.3). Seconds.
+   */
+  static copyWindow = 2 * 60
   /** Retention for finished text replies and forecasts per bot, newest kept. */
   static maxTextsPerBot = 24
   static maxForecastsPerBot = 24
@@ -257,7 +264,10 @@ export class WeatherService {
     /** Slots proven not to be `#meshwx`, and when. */
     this.foreignSlotsCheckedAt = new Map()
     this.unmatchedAcknowledgements = []
-    /** id -> { request, timer } */
+    /**
+     * id -> { request, timer }, and `isAskingAsText` while the request waits to go out again for a
+     * Text: a timeout already queued for the first send is then not its own.
+     */
     this.pending = new Map()
     this.lastSendAt = null
     /**
@@ -266,6 +276,11 @@ export class WeatherService {
      * on the timestamp; it is how a listener on the channel could tell two requests apart.
      */
     this.nextRequestSeq = 0
+    /**
+     * The Requests sent in the last `copyWindow` that said this app reads Packed text:
+     * `{ botID, text, tag, sentAt }`, oldest first, `text` as the bot compares it.
+     */
+    this.sentRequests = []
     /**
      * An answer anyone on the channel has already received, for the five-minute rule. Filled
      * on ingest — not when this phone's own request settles — so twenty phones tapping after a
@@ -501,19 +516,20 @@ export class WeatherService {
   }
 
   /** One row for a Request datagram this device put on the air. */
-  #logSentRequest(request, { botID, timestamp, seq, sent }) {
+  #logSentRequest(request, { botID, timestamp, seq, readsPackedText, sent }) {
     try {
       const at = this.now()
-      // The transport hands back the bytes it sent where it can. The bridge and the replay
-      // transport send the `>` text itself and have no datagram to hand over, so the Request
-      // they stand for is encoded here: the same seq, bot and text, with this radio's own key
+      // The transport hands back the bytes it sent where it can. The replay
+      // transport sends the `>` text itself and has no datagram to hand over, so the Request
+      // it stands for is encoded here: the same seq, bot and text, with this radio's own key
       // unknown and therefore zero.
       const data = sent?.data ?? MeshWXEncoder.request({
         seq,
         bot: botID,
         senderPrefix: new Uint8Array(MeshWXWire.requestSenderPrefixSize),
         timestamp: Math.floor(timestamp / 1000),
-        text: WeatherRequest.wireText(request)
+        text: WeatherRequest.wireText(request),
+        readsPackedText
       })
       return this.trafficLog.record(WeatherTrafficEntry.fromDatagram({
         id: this.trafficLog.nextID(at),
@@ -601,6 +617,7 @@ export class WeatherService {
     if (!isBacklog) {
       this.#recordAnswer(message, { changes, settled, from: botID, at: receivedAt })
     }
+    if (message.name === 'packed_text' && message.text == null) this.#askAgainAsText(message, { from: botID })
     this.#yield(WeatherEvent.received({ botID, message, changes, isBacklog }))
     await this.#persist()
     return changes
@@ -681,7 +698,7 @@ export class WeatherService {
         // No content time: the statement describes the bot, not an hour (spec §10), so the
         // five-minute rule runs from receipt alone and nothing claims it is "as of" anything.
         fill(botID, 'coverage')
-      } else if (change.kind === 'textChunkStored' && message.name === 'text') {
+      } else if (change.kind === 'textChunkStored' && MeshWXPackedText.isReadableChunk(message)) {
         // Complete, so a reply still missing a part can be asked for again (spec §8).
         const assembly = this.states[String(botID)]?.texts?.[String(change.group)]
         if (assembly != null && assembly.request != null && WeatherTextAssembly.isComplete(assembly)) {
@@ -782,14 +799,15 @@ export class WeatherService {
     // while this request is still going out.
     this.lastSendAt = sentAt
 
-    // One wire timestamp and one seq for the request's life: the resend repeats both, which is
-    // what makes it a copy rather than a second request.
+    // One wire timestamp for the request's life: the resend repeats it, which is what makes it a
+    // copy rather than a second request.
     const seq = this.nextRequestSeq
+    const readsPackedText = this.tables?.readsPackedText === true
     try {
       const sent = await this.transport.sendChannelRequest({
-        text: WeatherRequest.wireText(request), botID, timestamp: sentAt, seq
+        text: WeatherRequest.wireText(request), botID, timestamp: sentAt, seq, readsPackedText
       })
-      this.#logSentRequest(request, { botID, timestamp: sentAt, seq, sent })
+      this.#logSentRequest(request, { botID, timestamp: sentAt, seq, readsPackedText, sent })
       this.nextRequestSeq = (this.nextRequestSeq + 1) & 0xff
       const entry = WeatherPendingRequest.make({
         request,
@@ -798,7 +816,9 @@ export class WeatherService {
         sentAt,
         transportKind: WeatherRequestTransportKind.channel,
         timestamp: sentAt,
-        seq
+        seq,
+        readsPackedText,
+        tags: readsPackedText ? this.#noteSent(request, { botID, sentAt, sent }) : []
       })
       this.pending.set(entry.id, { request: entry, timer: null })
       this.#armTimer(entry.id)
@@ -981,7 +1001,7 @@ export class WeatherService {
 
   async #handleTimeout(id) {
     const entry = this.pending.get(id)
-    if (entry == null) return
+    if (entry == null || entry.isAskingAsText === true) return
     // Heard since the **first** send (the wire timestamp is the first send's time): a bot that
     // answered somebody else while this request was on its second or third try was in range for
     // the whole of it, and "heard but didn't answer" is the honest label for that.
@@ -1053,13 +1073,14 @@ export class WeatherService {
   }
 
   /**
-   * The datagram's etiquette (spec §11, §19): send once, send the same bytes once more after
-   * 10 s, never a third time.
+   * The datagram's etiquette (spec §11, §19): send once, send the same request once more
+   * after 10 s, never a third time.
    *
-   * The resend repeats the first send's `ts`, `seq` and text exactly, so to the bot it is a
-   * copy of one request and not a second one — answered again only once its last answer is 12 s
-   * gone, so a resend can never double the airtime of an answer. Nothing here waits on a
-   * confirmation: a datagram has none, which is why `botRadioReceived` is always false for one.
+   * The resend repeats the first send's `ts`, text and flags, so to the bot it is a copy of one
+   * request and not a second one, and a copy is not answered again right after an answer. It
+   * takes the next `seq`: repeaters drop a packet identical to one they have carried, so the same
+   * bytes again would never leave the first hop. Nothing here waits on a confirmation: a datagram
+   * has none, which is why `botRadioReceived` is always false for one.
    */
   async #handleChannelTimeout(id, { entry, botWasHeard }) {
     if (entry.request.attempt !== 0) {
@@ -1067,20 +1088,29 @@ export class WeatherService {
       return
     }
     const sentAt = this.now()
-    this.pending.set(id, { ...entry, request: { ...entry.request, attempt: 1, sentAt } })
+    const seq = this.nextRequestSeq
+    this.nextRequestSeq = (this.nextRequestSeq + 1) & 0xff
+    this.pending.set(id, { ...entry, request: { ...entry.request, attempt: 1, sentAt, seq } })
     try {
       this.lastSendAt = sentAt
       const sent = await this.transport.sendChannelRequest({
         text: WeatherRequest.wireText(entry.request.request),
         botID: entry.request.botID,
         timestamp: entry.request.timestamp,
-        seq: entry.request.seq
+        seq,
+        readsPackedText: entry.request.readsPackedText
       })
-      // The resend is the same bytes again, and the traffic screen shows it as the second
-      // transmission it is rather than hiding it as a copy of something the reader already saw.
+      // The traffic screen shows the resend as the second transmission it is.
       this.#logSentRequest(entry.request.request, {
-        botID: entry.request.botID, timestamp: entry.request.timestamp, seq: entry.request.seq, sent
+        botID: entry.request.botID,
+        timestamp: entry.request.timestamp,
+        seq,
+        readsPackedText: entry.request.readsPackedText,
+        sent
       })
+      if (entry.request.readsPackedText) {
+        this.#noteSent(entry.request.request, { botID: entry.request.botID, sentAt, sent })
+      }
     } catch (error) {
       this.#settle(id, WeatherRequestOutcome.failed(String(error?.message ?? error)))
       return
@@ -1088,6 +1118,103 @@ export class WeatherService {
     // Answered while the resend was going out.
     const live = this.pending.get(id)
     if (live == null) return
+    this.#yield(WeatherEvent.requestSent(live.request))
+    this.#armTimer(id)
+  }
+
+  // MARK: Packed text (spec §8.1)
+
+  /**
+   * Remembers a Request that said this app reads Packed text, and returns the tags that answer it:
+   * its own, then those of the same text sent to the same bot in the two minutes before it. The
+   * bot takes the later one as a copy, and while the first answer is going out it sends nothing
+   * more, so the only answer can carry the earlier `ts` (spec §19.3).
+   *
+   * The tag is read off the bytes that went out: the key in them is the radio's, which this
+   * service does not know. A transport that returns none has no tag to give.
+   */
+  #noteSent(request, { botID, sentAt, sent }) {
+    const text = WeatherRequest.wireText(request).trim().replace(/\s+/g, ' ').toLowerCase()
+    this.sentRequests = this.sentRequests.filter(
+      (one) => (sentAt - one.sentAt) / 1000 <= WeatherService.copyWindow
+    )
+    const own = MeshWXPackedText.tagOfRequest(sent?.data)
+    const earlier = this.sentRequests
+      .filter((one) => one.botID === botID && one.text === text)
+      .map((one) => one.tag)
+    if (own == null) return earlier
+    this.sentRequests.push({ botID, text, tag: own, sentAt })
+    return [own, ...earlier]
+  }
+
+  /** Whether a Packed text is the answer to a request by its tag, whatever its words say. */
+  static isTagged(message, { for: request, from: botID }) {
+    const tag = MeshWXPackedText.tag(message)
+    if (tag == null || request.botID !== botID) return false
+    const expected = WeatherRequest.expectedReply(request.request)
+    return expected.kind === 'text' && expected.subject === message.subject
+      && request.tags.some((one) => one.asker === tag.asker && one.ask === tag.ask)
+  }
+
+  /**
+   * This phone's own answer came in a code table it does not have (spec §19.5): ask again, once,
+   * without the flag that invites Packed text, so the bot answers with a Text. Nothing else is
+   * asked automatically. When even that request is answered with a table this app lacks, the app
+   * is what has to change, and the request ends saying so.
+   */
+  #askAgainAsText(message, { from: botID }) {
+    for (const [id, entry] of [...this.pending]) {
+      if (!WeatherService.isTagged(message, { for: entry.request, from: botID })) continue
+      if (!entry.request.readsPackedText) {
+        this.#settle(id, WeatherRequestOutcome.updateNeeded)
+        continue
+      }
+      // The first request's tags go with its flag: the rest of its answer is not this one's.
+      entry.request = { ...entry.request, readsPackedText: false, tags: [] }
+      entry.isAskingAsText = true
+      this.#scheduleTextRequest(id)
+    }
+  }
+
+  /** The five-second spacing holds for a request nobody tapped as well (spec §19.1). */
+  #scheduleTextRequest(id) {
+    const entry = this.pending.get(id)
+    if (entry.timer != null) this.unschedule(entry.timer)
+    const wait = this.lastSendAt == null
+      ? 0
+      : Math.max(0, this.lastSendAt + WeatherService.requestSpacing * 1000 - this.now())
+    entry.timer = this.schedule(() => this.#serialised(() => this.#sendTextRequest(id)), wait)
+  }
+
+  /** The same question as a new request: a new `ts` and `seq`, and flags bit 0 clear. */
+  async #sendTextRequest(id) {
+    const entry = this.pending.get(id)
+    if (entry == null) return
+    const sentAt = this.now()
+    if (this.lastSendAt != null && (sentAt - this.lastSendAt) / 1000 < WeatherService.requestSpacing) {
+      this.#scheduleTextRequest(id)
+      return
+    }
+    entry.isAskingAsText = false
+    this.lastSendAt = sentAt
+    const seq = this.nextRequestSeq
+    this.nextRequestSeq = (this.nextRequestSeq + 1) & 0xff
+    const { request, botID } = entry.request
+    entry.request = { ...entry.request, attempt: 0, sentAt, timestamp: sentAt, seq }
+    let sent
+    try {
+      sent = await this.transport.sendChannelRequest({
+        text: WeatherRequest.wireText(request), botID, timestamp: sentAt, seq, readsPackedText: false
+      })
+    } catch (error) {
+      this.#settle(id, WeatherRequestOutcome.failed(String(error?.message ?? error)))
+      return
+    }
+    this.#logSentRequest(request, { botID, timestamp: sentAt, seq, readsPackedText: false, sent })
+    const live = this.pending.get(id)
+    if (live == null) return
+    const own = MeshWXPackedText.tagOfRequest(sent?.data)
+    live.request = { ...live.request, tags: own == null ? [] : [own] }
     this.#yield(WeatherEvent.requestSent(live.request))
     this.#armTimer(id)
   }
@@ -1178,7 +1305,8 @@ export class WeatherService {
 
   /**
    * Whether a message answers a request: its kind and what it names, and for a text reply, its
-   * words (`WeatherTextMatch`) read over every chunk of the reply received so far.
+   * words (`WeatherTextMatch`) read over every chunk of the reply received so far. A Packed text
+   * says which Request it answers, so its tag decides and its words are not read (spec §19.3).
    */
   #answers(message, { request, from: botID }) {
     const fromAddressedBot = request.botID === botID
@@ -1206,6 +1334,9 @@ export class WeatherService {
       identity: this.identity
     })
     if (!satisfies) return false
+    if (MeshWXPackedText.tag(message) != null) {
+      return WeatherService.isTagged(message, { for: request, from: botID })
+    }
     // `>f <lat>,<lon>` expects "a forecast", because the point is the bot's to choose (spec §7,
     // revision 10). What keeps somebody else's forecast from settling it is the coordinate: a
     // bundled point the bot picked is checked against the one asked about, and an answer the bot
@@ -1223,7 +1354,7 @@ export class WeatherService {
         toLon: answered.lon
       }) <= WeatherService.forecastSubstituteKilometres
     }
-    if (message.name !== 'text') return true
+    if (!MeshWXPackedText.isReadableChunk(message)) return true
     const assembly = this.states[String(botID)]?.texts?.[String(message.group)]
     if (assembly == null) return false
     return WeatherTextMatch.matches(request.request, {
@@ -1278,7 +1409,7 @@ export class WeatherService {
         ...state,
         forecasts: { ...state.forecasts, [point]: { ...held, requestedHere: true } }
       }
-    } else if (message.name === 'text') {
+    } else if (MeshWXPackedText.isReadableChunk(message)) {
       const group = String(message.group)
       const held = state.texts[group]
       if (held == null) return
@@ -1309,7 +1440,8 @@ export class WeatherService {
   /**
    * Whether a message is the answer a request expects. Static and injectable so the pairing
    * rules are testable without a service. For text this checks the subject only; the service
-   * also reads the words (`WeatherTextMatch`) before a reply settles anything.
+   * also reads the words (`WeatherTextMatch`), or a Packed text's tag, before a reply settles
+   * anything. A Packed text this client has no table for satisfies nothing.
    *
    * `fromAddressedBot`: the message came from the bot the request went to. A request that only
    * its own bot can settle never reaches here with another bot's message
@@ -1370,7 +1502,7 @@ export class WeatherService {
         fromLat: asked.lat, fromLon: asked.lon, toLat: answered.lat, toLon: answered.lon
       }) <= WeatherService.forecastSubstituteKilometres
     }
-    if (kind.kind === 'text' && message.name === 'text') return message.subject === kind.subject
+    if (kind.kind === 'text' && MeshWXPackedText.isReadableChunk(message)) return message.subject === kind.subject
     if (kind.kind === 'coverage' && message.name === 'coverage') {
       // Nothing to check it against: a statement is about the bot that sent it, and only the
       // bot asked can answer this one (`acceptsAnswerFromAnyBot`).
@@ -1393,7 +1525,7 @@ export class WeatherService {
       // lattice square is a square of the earth and the mosaic behind it is the same mosaic.
       return MeshWXRadarTile.isEqual(MeshWXRadar.tile(message), kind.tile)
     }
-    if (kind.kind === 'parts' && (message.name === 'area_sweep' || message.name === 'text')) {
+    if (kind.kind === 'parts' && (message.name === 'area_sweep' || MeshWXPackedText.isReadableChunk(message))) {
       // The bot replays the bytes it stamped with that group byte, whichever kind of answer they
       // came from: its cache is keyed by the group alone (spec §12, revision 10). Only the bot
       // asked holds that cache, so only it can answer. Which packet arrived is the caller's to
