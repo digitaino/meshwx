@@ -1912,8 +1912,8 @@ def encode_radar(
     ``rows`` is the grid, north row first, west column first, each cell a
     level 0 to 3; 32 rows of 32 for a fine tile, 16 of 16 for a coarse one,
     and the coarse flag follows from which it is.  A caller whose fine grid
-    does not fit catches the error and sends ``radar_coarsen(rows)``, which
-    always does.
+    does not fit catches the error and sends ``radar.tiles.simplify(tile)``,
+    which always does.
 
     ``bounds`` is ``(row0, row1, col0, col1)``, inclusive, in this grid's own
     numbering: the part of the tile the radar picture covers.  Cells outside

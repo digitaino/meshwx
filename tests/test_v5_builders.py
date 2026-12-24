@@ -654,7 +654,7 @@ def test_every_builder_stays_inside_the_send_limit_at_its_maxima(monkeypatch):
     assert longest["area_sweep"] == 11 + 4 * v5.MAX_SWEEP_ENTRIES_PER_PACKET == 155
     assert longest["digest"] == 10 + 6 * v5.MAX_DIGEST_ENTRIES == 160
     assert longest["observations"] == 9 + 11 * 12 + 6 == 147
-    assert all(v5.decode(p)["coarse"] for p in sent["radar"])
+    assert all(len(p) >= v5.MAX_SEND - 1 and not v5.decode(p)["coarse"] for p in sent["radar"])
 
 
 # -- What counts as a change ----------------------------------------------------------

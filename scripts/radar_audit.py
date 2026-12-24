@@ -62,7 +62,7 @@ from PIL import Image, ImageDraw  # noqa: E402
 from meshcore_weather.protocol import v5  # noqa: E402
 from meshcore_weather.radar.picture import BANNER_PX, LEGEND_PX, read_picture, received_time  # noqa: E402
 from meshcore_weather.radar.tiles import (  # noqa: E402
-    candidates, coarse_bounds, cut_tile, load_frames, strongest, tile_span,
+    candidates, coarse_bounds, cut_tile, load_frames, simplify, strongest, tile_span,
 )
 
 HOST = os.environ.get("RADAR_AUDIT_HOST", "digitaino@mesh-wx.digitaino.com")
@@ -294,20 +294,21 @@ def packet_for(tile, picture, frame) -> bytes:
 
 
 def packet_size(tile) -> "tuple[int, bool]":
-    """(bytes, coarse) without the builders module and its dependencies."""
-    common = dict(taken_min=1, south=tile.south, west=tile.west, zoom=tile.zoom, product=0)
+    """(bytes, simplified) without the builders module and its dependencies."""
+    common = dict(taken_min=1, south=tile.south, west=tile.west, zoom=tile.zoom, product=0, bounds=tile.bounds)
     try:
-        return len(v5.encode_radar(1, 1, rows=tile.rows, bounds=tile.bounds, **common)), False
+        return len(v5.encode_radar(1, 1, rows=tile.rows, **common)), False
     except ValueError:
-        bounds = coarse_bounds(tile.bounds)
-        rows = v5.radar_coarsen(tile.rows)
-        if bounds is not None:
-            r0, r1, c0, c1 = bounds
-            rows = [[v if r0 <= r <= r1 and c0 <= c <= c1 else 0 for c, v in enumerate(row)]
-                    for r, row in enumerate(rows)]
-        elif tile.bounds is not None:
-            return 0, True
-        return len(v5.encode_radar(1, 1, rows=rows, bounds=bounds, **common)), True
+        return len(v5.encode_radar(1, 1, rows=simplify(tile), **common)), True
+
+
+def coarse_rows(tile) -> "list[list[int]]":
+    """The 16 x 16 rows an older bot sent for a tile that did not fit."""
+    rows = v5.radar_coarsen(tile.rows)
+    if tile.bounds is None:
+        return rows
+    r0, r1, c0, c1 = coarse_bounds(tile.bounds) or (0, -1, 0, -1)
+    return [[v if r0 <= r <= r1 and c0 <= c <= c1 else 0 for c, v in enumerate(row)] for r, row in enumerate(rows)]
 
 
 def draw_sheet(picture, frame, tile, path: Path, title: str) -> None:
@@ -373,15 +374,29 @@ def reproduced(rec: dict, tile) -> "bool | str | None":
     red as moderate, and that is the only difference.  Its records have no
     `on_disk` field.  The same difference in a record with the field is a
     mismatch like any other.
+
+    "older coarse": the tile did not fit the packet and is from a bot that
+    sent such tiles as 16 x 16, and that is the only difference.  Its records
+    have no `simplified` field.  A 16 x 16 tile in a record with the field is a
+    mismatch.
     """
     if not rec.get("hex"):
         return (rec["wet"] == tile.wet) if not rec.get("coarse") else None
     sent = v5.decode(bytes.fromhex(rec["hex"]))
-    rows = v5.radar_coarsen(tile.rows) if sent["coarse"] else tile.rows
+    if sent["coarse"]:
+        if "simplified" in rec:
+            return False
+        rows = coarse_rows(tile)
+    else:
+        rows = tile.rows
+        if packet_size(tile)[1] and "on_disk" in rec:
+            rows = simplify(tile)
     pairs = {(int(a), b) for old, new in zip(sent["rows"], rows) for a, b in zip(old, new) if int(a) != b}
     if pairs == {(2, 3)} and "on_disk" not in rec:
         return "older scale"
-    return not pairs
+    if pairs:
+        return False
+    return "older coarse" if sent["coarse"] else True
 
 
 def wettest_tiles(picture, frame, zoom: int, count: int):
@@ -465,7 +480,7 @@ def evaluate(root: Path, hours: int, sample: int) -> Path:
                 entry = {"kind": "sample", "product": product, "tile": [tile.south, tile.west, zoom],
                          "taken": picture.taken.isoformat(timespec="minutes")}
                 entry.update(score_tile(picture, frame, tile))
-                entry["bytes"], entry["coarse"] = packet_size(tile)
+                entry["bytes"], entry["simplified"] = packet_size(tile)
                 entry["_draw"] = (picture, frame, tile)
                 results.append(entry)
 
@@ -551,7 +566,7 @@ def render(report: dict) -> str:
     sizes = [e["bytes"] for e in samples if e.get("bytes")]
     if sizes:
         lines += ["", f"Sampled packet sizes: median {statistics.median(sizes)} B, max {max(sizes)} B, "
-                      f"coarse {sum(1 for e in samples if e.get('coarse'))} of {len(samples)}."]
+                      f"simplified to fit {sum(1 for e in samples if e.get('simplified'))} of {len(samples)}."]
     sheets = [e["sheet"] for e in res if e.get("sheet")]
     lines += ["", "## Sheets to look at", ""] + [f"- {s}" for s in sheets]
     return "\n".join(lines) + "\n"
@@ -600,23 +615,23 @@ def compare(root: Path, limit: int) -> None:
                 for name, rule in RULES.items():
                     tile = cut_tile(picture, frame, base.south, base.west, zoom, rule=rule)
                     s = score_tile(picture, frame, tile)
-                    size, coarse = packet_size(tile)
+                    size, simplified = packet_size(tile)
                     t = totals[name]
                     for level in (1, 2, 3):
                         for key in ("precision", "recall"):
                             if s[key][level] is not None:
                                 t[f"{key}{level}"].append(s[key][level])
                     t["bytes"].append(size)
-                    t["coarse"].append(coarse)
+                    t["simplified"].append(simplified)
     print(f"{len(files)} pictures\n")
-    print(f"{'rule':22s} {'P light':>8s} {'R light':>8s} {'P mod':>8s} {'R mod':>8s} {'P heavy':>8s} {'R heavy':>8s} {'bytes':>6s} {'coarse':>7s}")
+    print(f"{'rule':22s} {'P light':>8s} {'R light':>8s} {'P mod':>8s} {'R mod':>8s} {'P heavy':>8s} {'R heavy':>8s} {'bytes':>6s} {'simplified':>10s}")
     for name, t in totals.items():
         if not t["bytes"]:
             continue
         cols = [statistics.mean(t[k]) if t[k] else float("nan")
                 for k in ("precision1", "recall1", "precision2", "recall2", "precision3", "recall3")]
         print(f"{name:22s} " + " ".join(f"{v:8.3f}" for v in cols)
-              + f" {statistics.median(t['bytes']):6.0f} {100 * sum(t['coarse']) / len(t['coarse']):6.1f}%")
+              + f" {statistics.median(t['bytes']):6.0f} {100 * sum(t['simplified']) / len(t['simplified']):9.1f}%")
 
 
 def main() -> None:

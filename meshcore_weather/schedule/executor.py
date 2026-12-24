@@ -348,10 +348,6 @@ def _build_radar(job: BroadcastJob, ctx: ExecutorContext) -> list[bytes]:
         ctx.retry_in_s = RADAR_LOOK_AGAIN_S
         return []
     msg = b.radar_message(ctx.seq.next(), ctx.bot, tile, picture, frame)
-    if msg is None:
-        ctx.reason = f"the {at} picture holds too little of the area to send"
-        ctx.retry_in_s = RADAR_LOOK_AGAIN_S
-        return []
     ctx.radar_info["now"] = area.in_words(seen, km, level) if wet else "no precipitation left in the area"
     ctx.note = f"{ctx.radar_info['now']} ({at} picture)"
     ctx.radar_sent = {"key": key, "judged": taken, "wet": wet, "cut": (tile, picture, frame)}

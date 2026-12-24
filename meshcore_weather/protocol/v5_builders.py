@@ -310,27 +310,16 @@ def parse_radar_request(arg: str) -> "tuple[str, int, list[int] | None] | None":
     return arg[:m.start()].strip(), zoom, held
 
 
-def radar_message(seq: int, bot: int, tile, picture, frame) -> "bytes | None":
-    """One Radar packet for a cut tile: fine when it fits, else coarse.
-
-    None when the tile is partial and no whole coarse cell is inside the
-    picture, which leaves nothing honest to send."""
-    from meshcore_weather.radar.tiles import coarse_bounds
+def radar_message(seq: int, bot: int, tile, picture, frame) -> bytes:
+    """One Radar packet for a cut tile: as it is when it fits, else with as
+    many squares of cells merged as it takes (`radar.tiles.simplify`)."""
+    from meshcore_weather.radar.tiles import simplify
     common = dict(taken_min=int(picture.taken.timestamp() // 60), south=tile.south, west=tile.west,
                   zoom=tile.zoom, product=frame.index, source=v5.SOURCE_GOES)
     try:
         return v5.encode_radar(seq, bot, rows=tile.rows, bounds=tile.bounds, **common)
     except ValueError:
-        pass
-    bounds = coarse_bounds(tile.bounds)
-    if tile.bounds is not None and bounds is None:
-        return None
-    rows = v5.radar_coarsen(tile.rows)
-    if bounds is not None:
-        r0, r1, c0, c1 = bounds
-        rows = [[v if r0 <= r <= r1 and c0 <= c <= c1 else 0 for c, v in enumerate(row)]
-                for r, row in enumerate(rows)]
-    return v5.encode_radar(seq, bot, rows=rows, bounds=bounds, **common)
+        return v5.encode_radar(seq, bot, rows=simplify(tile), bounds=tile.bounds, **common)
 
 
 def expires_min(w: dict) -> int:

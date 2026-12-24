@@ -391,7 +391,7 @@ class AppResponder:
         A list has room for two times beside a coordinate, so an older picture
         left off it may be held or lost; it is sent, because a lost one could
         not be had otherwise."""
-        from meshcore_weather.radar import service as radar_service
+        from meshcore_weather.radar import audit, service as radar_service
         radar = radar_service.shared()
         if not radar.available:
             return [b.not_available(seq.next(), bot, "radar", v5.REASON_UNSUPPORTED)]
@@ -434,12 +434,10 @@ class AppResponder:
                 skipped = True
                 continue
             msg = b.radar_message(seq.next(), bot, tile, picture, frame)
-            if msg is None:
-                continue
             self._radar_cut[msg] = (tile, picture, frame)
             logger.info("Radar tile %d,%d z%d from %s taken %s: %d wet cells, %d B%s",
                         tile.south, tile.west, tile.zoom, frame.id, picture.taken.strftime("%H:%MZ"),
-                        tile.wet, len(msg), " (coarse)" if msg[3] & v5.FLAG_RADAR_COARSE else "")
+                        tile.wet, len(msg), " (simplified)" if audit.simplified(tile, msg) else "")
             msgs.append(msg)
         if msgs:
             return msgs

@@ -1008,7 +1008,8 @@ phone can use.
   roads, labels and polygons drawn on the picture (one, in a cell with fewer than 12 of them), never
   the average: a thunderstorm core is smaller than a cell, and averaging it away is the one thing
   this message must not do. A tile therefore reads a little wetter than the picture
-  it came from. A light cell with no wet neighbour is dropped as clutter.
+  it came from. A light cell with no wet neighbour is dropped as clutter. In a tile too detailed for
+  one packet, some squares of cells all take the highest level among them (13.2).
 
 ### 13.2 The packet
 
@@ -1037,9 +1038,18 @@ square that is not; that makes the bytes for a picture unique. Reject a packet w
 before the tree is complete, or whose bounds are not `row0 ≤ row1 < size` and `col0 ≤ col1 <
 size`; ignore anything after the tree.
 
-**Coarse (bit 0).** The 32 × 32 tree did not fit the packet, so the bot sent the tile as 16 × 16,
-each cell the highest of the four it replaces. A coarse tree is at most 75 bytes and always fits,
-which is what keeps radar to one packet. It takes echo texture across most of the tile to need it.
+**A tile that does not fit.** When the tree of a tile is longer than `cells` can hold, the bot
+simplifies the picture until it fits: it takes squares of the quadtree, 2 × 2 cells or larger, and
+gives every cell in one the highest level found there. It picks the squares that change the picture
+least, and leaves the rest of the tile as it was. A square that crosses the edge of `bounds` is
+never merged. The result is an ordinary 32 × 32 tile in the tree above, with nothing on the wire to
+mark it, and it always fits, which is what keeps radar to one packet. The choice depends only on the
+picture, so the same picture gives the same bytes. It takes echo texture across most of the tile to
+need it.
+
+**Coarse (bit 0).** The tile is 16 × 16 cells, each the highest of the four 32 × 32 cells it
+replaces, and its tree is at most 75 bytes. A bot does not send coarse tiles; a client decodes
+them.
 
 **Partial (bit 1).** Part of the tile lies outside the picture it was cut from. `bounds` names the
 rows and columns that are inside; every cell outside them is **unknown**. Those cells are level 0

@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from statistics import median_low
 
-from meshcore_weather.protocol.v5 import MAX_RADAR_ZOOM, RADAR_GRID
+import numpy as np
+
+from meshcore_weather.protocol.v5 import MAX_RADAR_ZOOM, MAX_SEND, RADAR_GRID
 from meshcore_weather.radar.picture import BANNER_PX, LEGEND_PX, RadarPicture
 
 HERE = Path(__file__).resolve().parent
@@ -103,6 +105,8 @@ class RadarTile:
     rows: "list[list[int]]"                       # 32 x 32, north row first
     bounds: "tuple[int, int, int, int] | None"    # row0, row1, col0, col1 when part is outside the picture
     wet: int                                      # cells above level 0
+    # 32 x 32 x 4: how many visible pixels of each level a cell was made from
+    pixels: "np.ndarray | None" = field(default=None, repr=False, compare=False)
 
 
 def strongest(seen) -> int:
@@ -142,6 +146,7 @@ def cut_tile(picture: RadarPicture, frame: Frame, south: int, west: int, zoom: i
     ys = [frame.y(south + span - r * cell) for r in range(n + 1)]
     xs = [frame.x(west + c * cell) for c in range(n + 1)]
     grid: "list[list[int | None]]" = [[None] * n for _ in range(n)]
+    pixels = np.zeros((n, n, 4), np.int64)
     for r in range(row0, row1 + 1):
         ya = max(top, int(math.floor(ys[r])))
         yb = min(bottom, max(int(math.ceil(ys[r + 1])), ya + 1))
@@ -153,6 +158,7 @@ def cut_tile(picture: RadarPicture, frame: Frame, south: int, west: int, zoom: i
             if seen.size == 0:
                 continue
             grid[r][c] = rule(seen)
+            pixels[r, c] = np.bincount(seen, minlength=4)
 
     # Cells that were all furniture take the middle of their neighbours.
     for _ in range(4):
@@ -186,15 +192,100 @@ def cut_tile(picture: RadarPicture, frame: Frame, south: int, west: int, zoom: i
     return RadarTile(
         south=south, west=west, zoom=zoom, rows=rows,
         bounds=None if whole else (row0, row1, col0, col1),
-        wet=sum(1 for row in rows for v in row if v),
+        wet=sum(1 for row in rows for v in row if v), pixels=pixels,
     )
+
+
+#: Bytes of a Radar packet before its cells, without and with `bounds` (spec 13.2).
+_HEAD, _BOUNDS = 12, 4
+#: The damage of a tree length that no choice of squares gives.
+_NEVER = 1 << 40
+
+
+def _add_square(damage, square, limit: int):
+    """The least damage at each length for some squares and one more, and how
+    many of the bits go to the squares before it.  The first of equal choices
+    is kept."""
+    size = min(len(damage) + len(square) - 1, limit + 1)
+    out, before = np.full(size, _NEVER, np.int64), np.zeros(size, np.int64)
+    for bits in np.flatnonzero(damage < _NEVER):
+        total = damage[bits] + square[:max(0, size - bits)]
+        part = slice(bits, bits + len(total))
+        better = total < out[part]
+        out[part][better] = total[better]
+        before[part][better] = bits
+    return out, before
+
+
+def simplify(tile: RadarTile) -> "list[list[int]]":
+    """The rows of a tile whose quadtree is too long for a packet, with squares
+    of cells merged until it fits.
+
+    A merged square takes its highest level, so no core is lost.  Of all the
+    ways to merge that fit, this is the one that does the least damage: the sum,
+    over the pixels each cell was made from, of how many levels the drawn cell
+    is from the pixel.  The cell's own level counts as one more pixel, which is
+    all there is to go by in a cell that is hidden in the picture.
+
+    A square that crosses the bounds is never merged, because the cells outside
+    are level 0 and mean unknown.  With every other square merged the tree is
+    at most 102 bytes, so there is always an answer.
+    """
+    n = len(tile.rows)
+    grid = np.array(tile.rows, np.int64)
+    limit = 8 * (MAX_SEND - _HEAD - (_BOUNDS if tile.bounds else 0))
+    row0, row1, col0, col1 = tile.bounds or (0, n - 1, 0, n - 1)
+    drawn, level = np.arange(4)[:, None], np.arange(4)
+    pixels = np.eye(4, dtype=np.int64)[grid]
+    if tile.pixels is not None:
+        pixels = pixels + tile.pixels
+    cost = (pixels[:, :, None, :] * abs(drawn - level)).sum(axis=3)      # by row, column and level drawn
+
+    def square(r: int, c: int, size: int):
+        """`(damage, parts)`: the least damage by length in bits, and the four
+        squares inside with how the bits divide among them."""
+        cells = grid[r:r + size, c:c + size]
+        top = cells.max()
+        whole = int(cost[r:r + size, c:c + size, top].sum())
+        if cells.min() == top:
+            return np.array([_NEVER] * 3 + [whole]), None
+        half = size // 2
+        if size == 2:                            # split, it is 1 + 4 x 2 bits
+            own = sum(int(cost[y, x, grid[y, x]]) for y in (r, r + 1) for x in (c, c + 1))
+            damage, parts = np.array([_NEVER] * 9 + [own]), None
+        else:
+            damage, parts = np.array([_NEVER, 0]), []
+            for y, x in ((r, c), (r, c + half), (r + half, c), (r + half, c + half)):
+                inner = square(y, x, half)
+                damage, before = _add_square(damage, inner[0], limit)
+                parts.append((y, x, inner, before))
+        if row0 <= r and r + size - 1 <= row1 and col0 <= c and c + size - 1 <= col1:
+            damage[3] = whole
+        return damage, parts
+
+    out = grid.copy()
+
+    def draw(r: int, c: int, size: int, found, bits: int) -> None:
+        if bits == 3:
+            out[r:r + size, c:c + size] = grid[r:r + size, c:c + size].max()
+            return
+        for y, x, inner, before in reversed(found[1] or ()):
+            rest = int(before[bits])
+            draw(y, x, size // 2, inner, bits - rest)
+            bits = rest
+
+    root = square(0, 0, n)
+    damage = root[0][:limit + 1]
+    draw(0, 0, n, root, int(damage.argmin()))    # the shortest of the least damaging
+    return out.tolist()
 
 
 def coarse_bounds(bounds: "tuple[int, int, int, int] | None") -> "tuple[int, int, int, int] | None":
     """Bounds of a 32-grid as bounds of the 16-grid made from it.
 
     A coarse cell is known only when all four cells under it were, so an odd
-    edge moves inwards.  None when nothing whole is left.
+    edge moves inwards.  None when nothing whole is left.  The bot sends no
+    coarse tiles; `scripts/radar_audit.py` reads logged ones with this.
     """
     if bounds is None:
         return None

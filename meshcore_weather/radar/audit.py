@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 from meshcore_weather.config import settings
+from meshcore_weather.protocol import v5
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +34,11 @@ def _on_disk(picture) -> "int | None":
         return int(picture.path.stat().st_mtime)
     except OSError:
         return None
+
+
+def simplified(tile, packet: bytes) -> bool:
+    """Whether squares of the tile were merged to fit it into the packet."""
+    return [[int(v) for v in row] for row in v5.decode(packet)["rows"]] != tile.rows
 
 
 def record(*, request: str, sender: str, tile, picture, frame, packet: bytes,
@@ -58,6 +64,7 @@ def record(*, request: str, sender: str, tile, picture, frame, packet: bytes,
             "received": int(picture.received.timestamp()),
             "on_disk": _on_disk(picture),
             "coarse": bool(packet[3] & 0x1), "partial": bool(packet[3] & 0x2),
+            "simplified": simplified(tile, packet),
             "wet": tile.wet, "bytes": len(packet), "hex": packet.hex(),
         }
         with target.open("a", encoding="utf-8") as fh:

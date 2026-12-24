@@ -11,10 +11,12 @@ same day, received at 00:30, 01:00 and 01:15 UTC (pictures of 00:22, 00:58 and
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from collections import Counter
 import time
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -27,7 +29,7 @@ from meshcore_weather.protocol import v5_builders as b
 from meshcore_weather.radar import RadarSource, cut_tile, describe, load_frames, read_picture
 from meshcore_weather.radar.picture import _palette_levels, _read_scale, issue_time, received_time
 from meshcore_weather.radar.service import RadarService
-from meshcore_weather.radar.tiles import candidates, coarse_bounds, tile_span
+from meshcore_weather.radar.tiles import candidates, coarse_bounds, simplify, tile_span
 
 BOT = 0x4C7A
 FIXTURES = Path(__file__).parent / "fixtures" / "radar"
@@ -42,6 +44,8 @@ FRAMES = {f.id: f for f in load_frames()}
 LOOP_ROOT = Path(__file__).parent / "fixtures" / "radar_loop"
 #: Five minutes after the newest loop picture reached the dish.
 LOOP_NOW = datetime(2026, 9, 20, 1, 21, tzinfo=timezone.utc)
+#: A tile of STHPL whose cells do not fit a packet: south, west, zoom.
+BUSY = (36, -95, 0)
 
 
 @pytest.fixture(autouse=True)
@@ -356,16 +360,124 @@ def test_coarse_bounds_move_inwards():
     assert coarse_bounds((5, 5, 0, 31)) is None
 
 
-def test_a_tile_too_busy_for_a_packet_goes_out_coarse():
-    picture = read_picture(STHPL, "RADSTHPL")
-    frame = FRAMES["RADSTHPL"]
-    tile = cut_tile(picture, frame, 32, -98, 0)
-    # Noise no real picture has, to push the fine tile past the packet.
-    tile.rows = [[(r * 5 + c * 3) % 4 for c in range(32)] for r in range(32)]
+def _noise(tile, seed=5):
+    """The tile with noise no real picture has, inside its bounds, to push it past the packet."""
+    import random
+    rng = random.Random(seed)
+    r0, r1, c0, c1 = tile.bounds or (0, 31, 0, 31)
+    return replace(tile, rows=[[rng.randrange(4) if r0 <= r <= r1 and c0 <= c <= c1 else 0 for c in range(32)]
+                               for r in range(32)])
+
+
+def _sent(tile, picture, frame):
+    """The packet for a tile and its decoded rows, checked against what any simplified tile must be."""
     data = b.radar_message(9, BOT, tile, picture, frame)
     out = v5.decode(data)
-    assert out["coarse"] and out["size"] == 16 and len(data) <= v5.MAX_SEND
-    assert out["rows"] == ["".join(map(str, r)) for r in v5.radar_coarsen(tile.rows)]
+    rows = [[int(v) for v in row] for row in out["rows"]]
+    assert len(data) <= v5.MAX_SEND and out["size"] == 32 and not out["coarse"]
+    assert out["bounds"] == (list(tile.bounds) if tile.bounds else None)
+    assert v5._radar_pack(rows) == data[16 if tile.bounds else 12:]     # the one tree of this grid
+    assert b.radar_message(9, BOT, tile, picture, frame) == data
+    return data, rows
+
+
+def _merged_squares(cut, sent, size=32, r=0, c=0):
+    """The squares that were merged; every other cell must be as it was cut."""
+    cells = [(y, x) for y in range(r, r + size) for x in range(c, c + size)]
+    if all(cut[y][x] == sent[y][x] for y, x in cells):
+        return []
+    if len({sent[y][x] for y, x in cells}) == 1:
+        assert sent[r][c] == max(cut[y][x] for y, x in cells)           # the strongest, never less
+        return [(r, c, size)]
+    assert size > 2, "a cell changed that is not in a merged square"
+    half = size // 2
+    return [s for y in (r, r + half) for x in (c, c + half) for s in _merged_squares(cut, sent, half, y, x)]
+
+
+def test_a_real_tile_too_busy_for_a_packet_is_simplified_not_halved():
+    """Its tree is 181 bytes, and the packet holds 145."""
+    picture, frame = read_picture(STHPL, "RADSTHPL"), FRAMES["RADSTHPL"]
+    tile = cut_tile(picture, frame, *BUSY)
+    assert len(v5._radar_pack(tile.rows)) > 145
+    data, rows = _sent(tile, picture, frame)
+    assert len(data) >= v5.MAX_SEND - 3                                 # the packet is used, not half empty
+    squares = _merged_squares(tile.rows, rows)
+    changed = sum(a != z for old, new in zip(tile.rows, rows) for a, z in zip(old, new))
+    assert squares and changed < 100
+
+    def damage(grid):
+        return sum(int(tile.pixels[r, c, level]) * abs(grid[r][c] - level)
+                   for r in range(32) for c in range(32) for level in range(4))
+    coarse = v5.radar_coarsen(tile.rows)
+    halved = [[coarse[r // 2][c // 2] for c in range(32)] for r in range(32)]
+    assert damage(tile.rows) < damage(rows) < damage(halved)
+
+
+def test_the_bytes_of_a_simplified_tile_do_not_change():
+    """The same picture is the same bytes, on every machine and in every version."""
+    picture, frame = read_picture(STHPL, "RADSTHPL"), FRAMES["RADSTHPL"]
+    data, _ = _sent(cut_tile(picture, frame, *BUSY), picture, frame)
+    assert hashlib.sha256(data[4:]).hexdigest()[:16] == "fc3d7d4b39a86c30"
+
+
+def test_a_tile_that_fits_is_sent_as_it_was_cut():
+    picture, frame = read_picture(STHPL, "RADSTHPL"), FRAMES["RADSTHPL"]
+    tile = cut_tile(picture, frame, 32, -98, 0)
+    assert _sent(tile, picture, frame)[1] == tile.rows
+
+
+@pytest.mark.parametrize("cells_bytes", [6, 9, 12, 15, 18])
+def test_simplifying_does_the_least_damage_there_is(monkeypatch, cells_bytes):
+    """Against every way of merging squares in one busy 8 x 8 corner."""
+    import random
+    from meshcore_weather.radar import tiles
+    rng = random.Random(cells_bytes)
+    rows = _rows(32, [(r, c, rng.choice((0, 0, 1, 2, 3))) for r in range(8) for c in range(8)])
+    tile = tiles.RadarTile(south=32, west=-98, zoom=0, rows=rows, bounds=None, wet=0)
+    monkeypatch.setattr(tiles, "MAX_SEND", 12 + cells_bytes)
+
+    def ways(r, c, size):
+        """Every (bits, damage) this square can have; no pixels, so damage is levels added."""
+        cells = [rows[y][x] for y in range(r, r + size) for x in range(c, c + size)]
+        if size == 1:
+            return {(2, 0)}
+        found = {(3, sum(max(cells) - v for v in cells))}
+        if len(set(cells)) > 1:
+            half, sums = size // 2, {(1, 0)}
+            for y, x in ((r, c), (r, c + half), (r + half, c), (r + half, c + half)):
+                sums = {(p + q, d + e) for p, d in sums for q, e in ways(y, x, half)}
+            found |= sums
+        return found
+
+    out = simplify(tile)
+    assert len(v5._radar_pack(out)) <= cells_bytes < len(v5._radar_pack(rows))
+    damage = sum(z - a for old, new in zip(rows, out) for a, z in zip(old, new))
+    assert damage == min(d for bits, d in ways(0, 0, 32) if bits <= 8 * cells_bytes)
+
+
+@pytest.mark.parametrize("bounds", [
+    None, (0, 26, 0, 31), (1, 30, 1, 30), (5, 5, 0, 31), (3, 31, 7, 7), (0, 31, 0, 0), (15, 16, 15, 16),
+    (1, 31, 0, 30), (0, 30, 3, 31)])
+def test_the_busiest_tile_always_fits(bounds):
+    picture, frame = read_picture(STHPL, "RADSTHPL"), FRAMES["RADSTHPL"]
+    cut = cut_tile(picture, frame, 32, -98, 0)
+    for seed in range(3):
+        for pixels in (None, cut.pixels):
+            tile = _noise(replace(cut, bounds=bounds, pixels=pixels), seed)
+            _, rows = _sent(tile, picture, frame)                       # encode_radar refuses echo outside bounds
+            r0, r1, c0, c1 = bounds or (0, 31, 0, 31)
+            for r, c, size in _merged_squares(tile.rows, rows):
+                assert r0 <= r and r + size - 1 <= r1 and c0 <= c and c + size - 1 <= c1
+
+
+def test_a_tile_with_every_square_merged_fits_inside_any_bounds():
+    """The longest tree `simplify` can be left with: only the squares across the edge are split."""
+    grid = [[1 if 1 <= r <= 30 and 1 <= c <= 30 else 0 for c in range(32)] for r in range(32)]
+    assert len(v5._radar_pack(grid)) == 102 <= v5.MAX_SEND - 16
+    for a in range(32):
+        for z in range(a, 32):
+            rows = [[1 if a <= r <= z and a <= c <= z else 0 for c in range(32)] for r in range(32)]
+            assert len(v5._radar_pack(rows)) <= 102
 
 
 # ---------------------------------------------------------------------------
@@ -489,7 +601,21 @@ async def test_every_tile_sent_leaves_an_audit_line(monkeypatch, tmp_path):
     assert bytes.fromhex(line["hex"])[1:] == sent[0][1:] and line["bytes"] == 132
     assert line["received"] == int(received_time(STHPL.name).timestamp())
     assert line["on_disk"] == int(STHPL.stat().st_mtime)
+    assert line["simplified"] is False and line["coarse"] is False
     assert not responder._radar_cut
+
+
+async def test_the_journal_and_the_audit_line_say_a_tile_was_simplified(monkeypatch, tmp_path, caplog):
+    responder, sent = _responder(monkeypatch)
+    south, west, zoom = BUSY
+    with caplog.at_level("INFO"):
+        await responder.handle_request(">radar 32.780,-96.800", "aa")
+        await responder.handle_request(f">radar {south + 0.5:.3f},{west + 0.5:.3f} z{zoom}", "bb")
+    logged = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Radar tile")]
+    assert [m.endswith(" B (simplified)") for m in logged] == [False, True]
+    lines = [json.loads(x) for x in (tmp_path / "radar_audit.jsonl").read_text().splitlines()]
+    assert [x["simplified"] for x in lines] == [False, True]
+    assert lines[1]["bytes"] == len(sent[1]) and not lines[1]["coarse"]
 
 
 def test_the_audit_tells_the_older_scale_from_a_mismatch():
@@ -510,6 +636,31 @@ def test_the_audit_tells_the_older_scale_from_a_mismatch():
     wet = next(row for row in tile.rows if 1 in row)
     wet[wet.index(1)] = 0
     assert script.reproduced(old, tile) is False                            # another cell differs too
+
+    # A tile that does not fit: 16 x 16 from an older bot, 32 x 32 with merged squares from this one.
+    tile = cut_tile(picture, frame, *BUSY)
+    common = dict(taken_min=1, south=tile.south, west=tile.west, zoom=tile.zoom, product=1)
+    coarse = v5.radar_coarsen(tile.rows)
+    old = {"hex": v5.encode_radar(1, BOT, rows=coarse, **common).hex(), "on_disk": None}
+    assert script.reproduced(old, tile) == "older coarse"
+    assert script.reproduced({**old, "simplified": False}, tile) is False   # this bot sends no 16 x 16
+    older = [[2 if v == 3 else v for v in row] for row in coarse]
+    old = {"hex": v5.encode_radar(1, BOT, rows=older, **common).hex()}
+    assert script.reproduced(old, tile) == "older scale"
+    coarse[0][0] = 3 - coarse[0][0]
+    old = {"hex": v5.encode_radar(1, BOT, rows=coarse, **common).hex(), "on_disk": None}
+    assert script.reproduced(old, tile) is False
+    new = {"hex": b.radar_message(1, BOT, tile, picture, frame).hex(), "on_disk": None}
+    assert script.reproduced(new, tile) is True
+    assert script.packet_size(tile) == (len(new["hex"]) // 2, True)
+
+    # The older bot's 16 x 16 left out the cells the bounds cut through.
+    tile = _noise(cut_tile(picture, frame, 24, -100, 1))
+    r0, r1, c0, c1 = coarse_bounds(tile.bounds)
+    rows = [[v if r0 <= r <= r1 and c0 <= c <= c1 else 0 for c, v in enumerate(row)]
+            for r, row in enumerate(v5.radar_coarsen(tile.rows))]
+    old = {"hex": v5.encode_radar(1, BOT, rows=rows, bounds=(r0, r1, c0, c1), **common).hex(), "on_disk": None}
+    assert script.reproduced(old, tile) == "older coarse"
 
 
 def test_the_audit_log_is_cut_and_never_raises(tmp_path):
