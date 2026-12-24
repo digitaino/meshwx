@@ -763,7 +763,7 @@ bits until they are the code of a symbol, act on it, and start again:
 A bot fills the last byte up with 1 bits. That is at most 7 bits, all ones, so it is the start of
 PAD's code and never a token. The bytes collected are UTF-8. Refuse a chunk that is shorter than 12
 bytes, that ends inside the 8 bits after an ESCAPE, or whose bytes are not valid UTF-8, as a Text
-that is not valid UTF-8.
+that is not valid UTF-8. A U+FEFF at the start is a character of the text: keep it.
 
 A fast way to recognise a code needs three small arrays, filled while going down the list: for each
 length, its first code, the position of that code's symbol, and how many codes have that length.
@@ -1626,8 +1626,8 @@ Per bot, keep the last `seq` and a short window of the messages accepted (the re
 
 - **Text**: assemble by `(bot, group)`, with the chunks' `subject` and `total`. A chunk that never
   arrives stays a hole; the cut flag on any chunk marks the whole reply. A `group` is a `seq`, so a
-  busy bot reuses it within hours: start a new assembly when one is more than 10 minutes old (the
-  bot's own `>part` window, 14.5).
+  busy bot reuses it within hours: start a new assembly when one is more than 11 minutes old (the
+  bot's own `>part` window, 14.5, and a minute for the answer to a `>part` sent at the end of it).
 - **Packed text**: as Text, with 1 to 4 chunks: assemble by `(bot, group)`, and start a new assembly
   when the chunk's type, `subject`, `total`, `table`, `asker` or `ask` differs from the one held.
   Decode each chunk as it arrives, keep its text, and treat the reply as a Text reply from there on.
