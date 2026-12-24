@@ -938,9 +938,9 @@ it. A copy with a new `ts`, and any later copy, meets those two limits as well. 
 `>` request sent by DM; a `>` line sent as channel text has no copy rule.
 
 **Resend with a new `seq`.** MeshCore repeaters drop a packet whose hash they have already seen, so
-a byte-identical resend never leaves the first hop. A resend keeps `sender`, `ts` and `text` and
-takes the next `seq`, which changes the packet's hash and lets it travel, while the bot still
-recognises it as a copy.
+a byte-identical resend never leaves the first hop. A resend keeps `sender`, `ts`, `text` and the
+flags and takes the next `seq`, which changes the packet's hash and lets it travel, while the bot
+still recognises it as a copy.
 
 A bot ignores a Request that is shorter than 15 bytes, whose text is over 40 bytes or not UTF-8,
 or that does not start with `>`. When to send and resend is in section 19. A Request meets the
@@ -1281,7 +1281,7 @@ Where the table says **Text**, a Request with flags bit 0 set (section 11) gets 
 | `>metar KAUS` | That station's own METAR from the last 120 minutes, Text subject 5, starting `METAR KAUS`. Never another station's | `m` 0 none |
 | `>taf KAUS` | That station's own TAF from the last 30 hours, Text subject 5, starting `TAF KAUS` (an amendment: `TAF KAUS AMD …`). Never another station's | `t` 0 none |
 | `>metar round rock tx`, `>taf 78701`, bare `>metar`, `>taf` | The nearest station with a report, of the five nearest within 150 km of the place (the bot's home when bare), Text subject 5, labelled with the station and its distance: `METAR (KGTU 15km) KGTU 151155Z …`, `(KGTU 15km) TAF KGTU …` (the TAF as the bulletin prints it, which may lack the word TAF). A METAR is from the last 120 minutes or, with none, the newest up to 12 hours old, labelled with its age: `METAR (KAUS 45km, 5h old) …`. At 0 km the distance is left out: `METAR KAUS …` | `m`/`t` 0 none, 1 unknown place |
-| `>storm TX`, `>rain TX` | Storm reports from the last 6 hours (at most 16), and the places in a state that report rain, each with its weather and temperature (snow is not listed; a temperature the station did not report is left out), Text subjects 3 and 4. The argument is a state code or name, or a place or ZIP, which stands for its state; bare, the bot's home state. "Nothing reported" is a Text answer, not a refusal | `s`, `r`: only the reasons every request can draw |
+| `>storm TX`, `>rain TX` | Storm reports from the last 6 hours (at most 16), and the places in a state that report rain, each with its weather and temperature, from its newest row in the weather roundups issued within 2 hours of the state's newest (snow is not listed, nor are other states' places in those roundups; a temperature the station did not report is left out), Text subjects 3 and 4. The argument is a state code or name, or a place or ZIP, which stands for its state; bare, the bot's home state. "Nothing reported" is a Text answer, not a refusal | `s`, `r`: only the reasons every request can draw |
 | `>space` | The space weather summary, Text subject 2 | `s` |
 | `>radar` | Radar (section 13): the zoom 0 tile around the bot's home point | `x` 0 no picture, 2 no radar, 4 sent in the last 5 minutes |
 | `>radar 30.270,-97.740` | The zoom 0 tile for a coordinate | `x` 0, 2, 4 |
@@ -1983,10 +1983,10 @@ settle requests too (17.1); copies settle nothing.
 `>wmap` is the most expensive answer on the mesh, up to eight packets for everyone in range. Ask
 for it only when a person taps to ask, never when a map opens. **Ask for the states being shown**,
 not the country: the reference clients start from the place's own state, and more than 15 states
-becomes the country. A sweep of two states is usually one packet, the country five, or eight with
-advisories, so the country is the right ask only when the person is looking at the country. Say
-when the map on screen was built; inside the bot's 5-minute cooldown it refuses with reason 4,
-which the clients show as "busy".
+becomes the country. A sweep of two states is usually one packet. The country takes up to eight and
+on a busy day comes back cut, with or without advisories (section 12), so it is the right ask only
+when the person is looking at the country. Say when the map on screen was built; inside the bot's
+5-minute cooldown it refuses with reason 4, which the clients show as "busy".
 
 ### 19.5 Missing packets
 
@@ -2155,7 +2155,9 @@ Words a bot also accepts: `weather` for `wx`; `warning`, `warnings` for `warn`; 
 `coverage`, `covers` for `cov`; `next` and `<command> more` for `more`. A state may be written as
 its code or its name, a station as its ICAO or IATA code. A message with no command word is read
 as `wx` when it names a place (a ZIP, or a real "city ST"), and otherwise ignored on the channel, so
-a bot does not answer conversation.
+a bot does not answer conversation. A first word that is `forecast` misspelt (`forcast 78767`) is
+answered `Did you mean "forecast 78767"?`, with no forecast; on the channel only when `forecast` in
+its place would have been answered.
 
 ### 22.1 Where the reply goes
 
@@ -2265,8 +2267,8 @@ The vectors are built to exercise a decoder, not copied from the air: their time
 values are not always what a bot would send for the same input. `observations_three_stations`
 carries a wind direction with an unknown speed and an unknown humidity beside a known temperature
 and dewpoint; `forecast_seven_days` has `first` 0 for an evening issue time; the narrative's "until
-145 AM CDT" does not match its Warning's expiry; `cancel_expired_early` uses reason 1, which a bot
-does not send. Decode them as they are.
+145 AM CDT" does not match its Warning's expiry; `cancel_expired_early` uses reason 1 and
+`radar_tile_coarse_partial` is a coarse tile, neither of which a bot sends. Decode them as they are.
 
 ### A.1 How the JSON names the fields
 
