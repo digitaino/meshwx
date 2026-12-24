@@ -350,6 +350,7 @@ async def test_a_reconnect_carries_the_last_advert_to_the_new_radio(monkeypatch)
     monkeypatch.setattr(main_mod, "MeshcoreRadio", NewRadio)
     bot = main_mod.WeatherBot.__new__(main_mod.WeatherBot)
     bot.radio, bot._radio_task, bot._broadcaster, bot._radio_last_error = old, None, None, None
+    bot._radio_lock = asyncio.Lock()
     await bot.reconnect_radio()
     assert bot.radio.restored_advert == {"at": old.last_advert_at, "key": KEY_A}
 

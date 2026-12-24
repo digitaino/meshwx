@@ -114,13 +114,15 @@ async def _open_serial(port: str, baud: int) -> MeshCore | None:
                 return mc
     except BaseException:
         # A port that has gone (a radio unplugged, a swapped board) raises out
-        # of connect(). Without this the dispatcher's task would be left
-        # running for every port tried, and turn up at the next shutdown as
-        # "Task was destroyed but it is pending".
+        # of connect(), and a reconnect that supersedes this one cancels it.
+        # Without this the dispatcher's task would be left running for every
+        # port tried, and turn up at the next shutdown as "Task was destroyed
+        # but it is pending"; and a port left open is a second reader on the
+        # node, splitting the frames of the link that replaces this one.
         try:
-            await mc.dispatcher.stop()
+            await mc.disconnect()
         except Exception:
-            logger.debug("Dispatcher would not stop after a failed open", exc_info=True)
+            logger.debug("Could not close a failed open", exc_info=True)
         raise
     await mc.disconnect()
     return None
@@ -259,6 +261,11 @@ class MeshcoreRadio:
 
     async def start(self) -> None:
         """Connect to Meshcore radio via serial or TCP."""
+        if self._running:
+            # A second open under a live link leaves two readers on one serial
+            # port, each taking the other's frames (2026-10-31: three on
+            # ttyACM0, the node's key read from a torn frame).
+            raise RuntimeError("radio already started")
         try:
             while True:
                 self._mc = await self._open_any()
@@ -269,8 +276,9 @@ class MeshcoreRadio:
                 # next check records whether it now reports the profile's key.
             await self._configure_node()
             await self._snapshot_profile()
-        except Exception:
-            # Leave nothing half-open: the retry loop opens the port again.
+        except BaseException:
+            # Leave nothing half-open, cancelled included (a reconnect that
+            # supersedes this start): the retry loop opens the port again.
             try:
                 await self._mc.disconnect()
             except Exception:

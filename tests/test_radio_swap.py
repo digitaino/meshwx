@@ -541,6 +541,127 @@ def test_bot_reconnects_in_the_background_when_the_link_is_lost(monkeypatch):
     assert calls == ["reconnect"] and "usb pulled" in bot._radio_last_error
 
 
+def test_a_lost_link_cancels_the_retry_loop_of_an_earlier_one(monkeypatch):
+    """2026-10-31: the retry loop of one loss outlived the next loss's
+    reconnect and, a minute later, opened the port under the live link."""
+    from meshcore_weather.main import WeatherBot
+    bot = WeatherBot()
+
+    async def reconnect():
+        pass
+
+    monkeypatch.setattr(bot, "reconnect_radio", reconnect)
+
+    async def go():
+        stale = asyncio.create_task(asyncio.sleep(3600))
+        bot._radio_task = stale
+        await bot._handle_radio_lost("usb pulled")
+        await bot._radio_task
+        await asyncio.gather(stale, return_exceptions=True)
+        return stale
+    assert asyncio.run(go()).cancelled()
+
+
+def test_the_retry_loop_leaves_a_connected_radio_alone(monkeypatch):
+    from meshcore_weather import main as main_mod
+    bot = main_mod.WeatherBot()
+    starts = []
+
+    class Up:
+        connected = True
+
+        async def start(self):
+            starts.append(1)
+
+    bot.radio, bot._running = Up(), True
+    monkeypatch.setattr(main_mod, "RADIO_RETRY_SECONDS", 0)
+    asyncio.run(bot._radio_retry_loop())
+    assert starts == []
+
+
+def test_two_reconnects_never_hold_two_links(monkeypatch):
+    """The portal's Reconnect pressed during the lost-link reconnect: the
+    second waits for the first, then closes its link before opening one."""
+    from meshcore_weather import main as main_mod
+    live, peak = [], []
+
+    class Radio:
+        restored_advert = None
+        data_channel_idx = None
+
+        def __getattr__(self, name):          # on_channel_message, on_dm, ...
+            return lambda *a, **k: None
+
+        async def start(self):
+            await asyncio.sleep(0.01)         # the port opens at the end of a start
+            live.append(self)
+            peak.append(len(live))
+
+        async def stop(self):
+            if self in live:
+                live.remove(self)
+
+    monkeypatch.setattr(main_mod, "MeshcoreRadio", Radio)
+    bot = main_mod.WeatherBot()
+
+    async def go():
+        await asyncio.gather(bot.reconnect_radio(), bot.reconnect_radio())
+    asyncio.run(go())
+    assert max(peak) == 1 and live == [bot.radio]
+
+
+def test_a_started_radio_refuses_a_second_start():
+    r = radio_mod.MeshcoreRadio()
+    r._running = True
+    with pytest.raises(RuntimeError):
+        asyncio.run(r.start())
+
+
+def test_a_cancelled_start_closes_the_port_it_opened(monkeypatch):
+    closed = []
+
+    class MC:
+        async def disconnect(self):
+            closed.append(1)
+
+    async def open_any():
+        return MC()
+
+    async def hang():
+        await asyncio.sleep(3600)
+
+    r = radio_mod.MeshcoreRadio()
+    monkeypatch.setattr(r, "_open_any", open_any)
+    monkeypatch.setattr(r, "_query_device", hang)
+
+    async def go():
+        t = asyncio.create_task(r.start())
+        await asyncio.sleep(0.01)
+        t.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t
+    asyncio.run(go())
+    assert closed == [1] and r._mc is None and not r.connected
+
+
+def test_a_request_for_our_profile_node_under_a_wrong_key_is_logged(monkeypatch, caplog):
+    """The key the link holds was read from a torn frame: every app request
+    was dropped at debug level, and the log said nothing."""
+    from meshcore_weather import main as main_mod
+    bot = main_mod.WeatherBot()
+    monkeypatch.setattr(bot, "bot_id", lambda: 0x2E2E)
+    monkeypatch.setattr(main_mod.WeatherBot, "_profile_bot_id", staticmethod(lambda: 0x1D1D))
+
+    def request(bot_field):
+        return SimpleNamespace(bot=bot_field, text=">w NYZ072", sender_prefix="cc62182a79ed", ts=1)
+
+    with caplog.at_level("WARNING", logger="meshcore_weather.main"):
+        asyncio.run(bot._handle_channel_request(request(0x3333)))
+        assert "the node in our profile" not in caplog.text      # a peer bot's request
+        asyncio.run(bot._handle_channel_request(request(0x1D1D)))
+    assert "the node in our profile" in caplog.text
+
+
 def test_manual_is_the_default_and_a_foreign_radio_holds_its_advert(monkeypatch):
     from meshcore_weather.config import Settings
     assert Settings.model_fields["radio_adopt"].default == "manual"

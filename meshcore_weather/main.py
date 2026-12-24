@@ -139,6 +139,10 @@ class WeatherBot:
         self._running = False
         self._refresh_task: asyncio.Task | None = None
         self._radio_task: asyncio.Task | None = None
+        # One connect at a time. The lost-link reconnect, its retry loop and
+        # the portal's Reconnect button all open the port, and an open under a
+        # live link is a second reader on one serial port.
+        self._radio_lock = asyncio.Lock()
         self._backlog_task: asyncio.Task | None = None
         self._restart_task: asyncio.Task | None = None
         self._radio_last_error: str | None = None
@@ -318,6 +322,12 @@ class WeatherBot:
         self._radio_last_error = f"link lost: {reason}"
         self.link_drops = [d for d in self.link_drops if time.time() - d[0] < 86400][-99:] + [(time.time(), reason)]
         logger.warning("Reconnecting to the radio after a lost link (%s)", reason)
+        # The retry loop of an earlier loss is cancelled here, before its
+        # reference is overwritten: nothing could cancel it afterwards, and a
+        # minute later it opened the port again under the live link.
+        old = self._radio_task
+        if old and old is not asyncio.current_task():
+            old.cancel()
         self._radio_task = asyncio.create_task(self.reconnect_radio())
 
     async def reconnect_radio(self) -> None:
@@ -326,6 +336,11 @@ class WeatherBot:
         if self._radio_task and self._radio_task is not asyncio.current_task():
             self._radio_task.cancel()
         self._radio_task = None
+        # A cancelled connect still holds the lock while it closes its port.
+        async with self._radio_lock:
+            await self._reconnect()
+
+    async def _reconnect(self) -> None:
         try:
             await self.radio.stop()
         except Exception:
@@ -389,16 +404,19 @@ class WeatherBot:
     async def _radio_retry_loop(self) -> None:
         while self._running:
             await asyncio.sleep(RADIO_RETRY_SECONDS)
-            try:
-                await self.radio.start()
-            except Exception as e:
-                self._radio_last_error = str(e)
-                logger.debug("Radio still not available: %s", e)
-                continue
-            self._radio_last_error = None
-            logger.info("Radio connected after retry. Listening on channel %s (%s) + DMs",
-                        self.radio.channel_idx, settings.meshcore_channel)
-            await self._after_radio_connected()
+            async with self._radio_lock:
+                if self.radio.connected:
+                    return          # a reconnect brought it up meanwhile
+                try:
+                    await self.radio.start()
+                except Exception as e:
+                    self._radio_last_error = str(e)
+                    logger.debug("Radio still not available: %s", e)
+                    continue
+                self._radio_last_error = None
+                logger.info("Radio connected after retry. Listening on channel %s (%s) + DMs",
+                            self.radio.channel_idx, settings.meshcore_channel)
+                await self._after_radio_connected()
             return
 
     async def stop(self) -> None:
@@ -661,6 +679,15 @@ class WeatherBot:
         from meshcore_weather.protocol import v5_builders as b
         return b.bot_id(getattr(self.radio, "public_key", "") or None)
 
+    @staticmethod
+    def _profile_bot_id() -> int | None:
+        """The `bot` field of the node in the saved profile: the one phones
+        know this bot by, whatever the link reports."""
+        from meshcore_weather.meshcore import profile
+        from meshcore_weather.protocol import v5_builders as b
+        prof = profile.load()
+        return b.bot_id(prof["public_key"]) if prof else None
+
     def _name_for_key(self, prefix: str) -> str | None:
         """The name we know a public-key prefix by, if we know one at all."""
         for name, key in self._known_contacts.items():
@@ -681,8 +708,15 @@ class WeatherBot:
 
         mine = self.bot_id()
         if request.bot != v5.REQUEST_BOT_ANY and request.bot != mine:
-            logger.debug("Request datagram for bot %04X, not us (%04X) — ignoring",
-                         request.bot, mine)
+            # Another bot's request is routine. One for the node in our profile
+            # means the key we hold is wrong, and every app request goes
+            # unanswered until it is right: that has to show in the log.
+            if request.bot == self._profile_bot_id():
+                logger.warning("Request datagram for bot %04X, the node in our profile, but the radio "
+                               "link reports %04X: not answered (reconnect the radio)", request.bot, mine)
+            else:
+                logger.debug("Request datagram for bot %04X, not us (%04X) — ignoring",
+                             request.bot, mine)
             return
         text = request.text.strip()
         if not text.startswith(">"):
