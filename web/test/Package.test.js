@@ -8,6 +8,7 @@ import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from '../tools/package.mjs'
+import { LOCALES, tableFiles } from '../src/l10n.js'
 import { MeshWXTables } from '../src/meshwx/index.js'
 
 const out = await mkdtemp(join(tmpdir(), 'meshwx-package-'))
@@ -19,7 +20,7 @@ const result = await build({ out: full })
 test('the folder is the client, the bundle beside it, and a way to serve it', () => {
   for (const file of ['index.html', 'manifest.webmanifest', 'sw.js', 'serve.mjs', 'README.md',
     'start-macos.command', 'start-windows.bat',
-    'src/app/main.js', 'styles/app.css', 'strings/en.json', 'strings/web.en.json',
+    'src/app/main.js', 'styles/app.css', ...LOCALES.flatMap(tableFiles).map((name) => `strings/${name}`),
     'assets/basemap.json', 'assets/icon.svg', 'demo/datagrams.json']) {
     assert.ok(existsSync(join(full, file)), `missing ${file}`)
   }

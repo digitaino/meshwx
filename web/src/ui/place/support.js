@@ -167,7 +167,7 @@ export const emptyPlaceNearest = (empty) => copy('emptyPlaceNearest', [empty])
 /**
  * Nothing while every request is blocked — the reason is said once, by the caption (§3.1 U-24).
  * With nothing in reach to ask about, `WeatherCopy`'s own sentence. Otherwise the web's, because
- * `weather.empty.ask` reads "Pull down, or tap Update" and only half of that is true here.
+ * `weather.empty.ask` names a pull and a refresh button, and the page has neither.
  */
 export const emptyPlaceAction = (empty, { placeName: name, source, block }) => {
   if (block != null) return null

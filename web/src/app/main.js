@@ -1,7 +1,7 @@
 // Boot. Order: strings, the bundle's tables, storage, the weather service, the connection, the
 // model, then the screens. Nothing here prompts for anything: location, Bluetooth, USB and
 // notifications each wait for the tap that asks for them.
-import { setStrings, setStrict, t } from '../l10n.js'
+import { LOCALES, loadTables, setStrings, setStrict, t } from '../l10n.js'
 import { MeshWXTables, MeshWXGeometry } from '../meshwx/index.js'
 import { WeatherService, KeyValueWeatherStateStore, WeatherTrafficLog } from '../weather/index.js'
 import { KeyValueStore } from '../platform/kv.js'
@@ -12,15 +12,7 @@ import { h, clear } from '../ui/kit/dom.js'
 import { RadioConnection } from './RadioConnection.js'
 import { openConnectSheet, openRadioSettings, DefaultRadioPill } from '../ui/ConnectSheet.js'
 
-const LOCALES = ['en', 'de', 'es', 'fr', 'it', 'nl', 'pl', 'pt', 'ru', 'uk', 'zh-Hans']
-// The browser cannot list a directory, so the web-only tables are named here; `src/l10n.js`'s
-// Node fallback globs them instead. Keep the two in step when a screen adds a table.
-const WEB_TABLES = [
-  'web.en.json', 'web.connect.en.json', 'web.place.en.json', 'web.radio.en.json',
-  'web.radiosettings.en.json',
-]
 const json = (url) => readJSON(url)
-const optionalJSON = (url) => json(url).catch(() => ({}))
 const bundleLoader = (name) => json(`data/${name}`)
 
 function pickLocale() {
@@ -36,15 +28,9 @@ function pickLocale() {
 }
 
 async function loadStrings(locale) {
-  const [english, ...web] = await Promise.all([
-    json('strings/en.json'),
-    ...WEB_TABLES.map((name) => optionalJSON(`strings/${name}`)),
-  ])
-  const webStrings = Object.assign({}, ...web)
-  // The iOS table wins over the web-only ones, which only ever fill a gap in it (§6).
-  const active = locale === 'en' ? english : await optionalJSON(`strings/${locale}.json`)
+  const tables = await loadTables(locale, (name) => json(`strings/${name}`))
   setStrict(false)
-  setStrings({ ...webStrings, ...active }, { ...webStrings, ...english })
+  setStrings(...tables)
 }
 
 async function boot() {

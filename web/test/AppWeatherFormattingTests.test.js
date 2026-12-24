@@ -6,9 +6,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { readFileSync } from 'node:fs'
-
-import { setStrings } from '../src/l10n.js'
+import { readTable, setStrings } from '../src/l10n.js'
 import { MeshWXCompass, MeshWXSky, MeshWXWarning, MeshWXWindReading } from '../src/meshwx/index.js'
 import { WeatherNames } from '../src/screen/index.js'
 import { WeatherAlertNotificationSubject } from '../src/weather/index.js'
@@ -367,8 +365,7 @@ describe('When an alert applies', () => {
 
   // Not in the Swift: the whole German line, words from the German table, on Intl's German clock.
   it('in German, the German words on the locale’s own clock', () => {
-    const strings = (name) => JSON.parse(readFileSync(new URL(`../strings/${name}.json`, import.meta.url), 'utf8'))
-    setStrings(strings('de'), strings('en'))
+    setStrings(readTable('de'), readTable('en'))
     try {
       const w = FloodWatch
       const german = (options) => F.plain(WeatherFormatting.alertWindow({ ...options, timeZone, locale: 'de' }))

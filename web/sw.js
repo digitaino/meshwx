@@ -5,7 +5,12 @@
 // Same-origin GETs are answered from the cache and refreshed in the background
 // (stale-while-revalidate). `/api/` (the development bridge) is never cached.
 const CACHE = 'meshwx-v1'
-const SHELL = ['./', 'index.html', 'styles/app.css', 'manifest.webmanifest', 'assets/icon.svg', 'assets/basemap.json']
+// The web client's own words, by language (`LOCALES` in src/l10n.js; test/Strings.test.js holds the
+// two together). They are fetched on install: a page that has the code in this cache and not these
+// shows key names when it is opened offline.
+const LOCALES = ['en', 'de', 'es', 'fr', 'it', 'nl', 'pl', 'pt', 'ru', 'uk', 'zh-Hans']
+const SHELL = ['./', 'index.html', 'styles/app.css', 'manifest.webmanifest', 'assets/icon.svg', 'assets/basemap.json',
+  ...LOCALES.map((locale) => `strings/web.weather.${locale}.json`)]
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()))

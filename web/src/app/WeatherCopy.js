@@ -688,8 +688,8 @@ export const WeatherCopy = Object.freeze({
   // MARK: - Update (§11)
 
   /**
-   * "Asking WX-AUS for: alert list, readings" — every tap says what it will spend airtime on
-   * before it spends it. Each step is named from its request, in send order, each name once.
+   * "Update will ask WX-AUS for: alert list, readings" — every tap says what it will spend airtime
+   * on before it spends it. Each step is named from its request, in send order, each name once.
    */
   updateAsks(plan, { source, tables = MeshWXTables.shared }) {
     const names = new Set(plan.steps.map((step) => WeatherCopy.stepName(step, { tables })))

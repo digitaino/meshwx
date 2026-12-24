@@ -160,7 +160,8 @@ src/radio     MeshCore companion protocol, Web Bluetooth and Web Serial
 src/link      the service's transports: radio, bridge, replay
 src/app       the tool's model, copy and formatting, the connection, boot
 src/ui        screens; src/ui/kit is the whole UI framework
-strings/      the iOS app's Weather.strings in 11 languages (tools/strings-to-json.mjs)
+strings/      the iOS app's Weather.strings in 11 languages (tools/strings-to-json.mjs), and the
+              web client's own text in web.*.json (docs/PORTING.md, section 6)
 assets/       basemap.json, state outlines for the offline map (tools/build-basemap.mjs)
 ```
 

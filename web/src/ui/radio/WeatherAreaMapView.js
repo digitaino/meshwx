@@ -115,7 +115,7 @@ export const WeatherAreaMapCopy = Object.freeze({
   partLine(part, { picture, states = [], words }) {
     return [
       WeatherAreaMapCopy.partName(part, { picture, states }),
-      t('weather.areaMap.partAsOf', words.time(part.builtAt)),
+      t('weather.stations.asOf', words.time(part.builtAt)),
       words.age(part.builtAt),
     ].filter(Boolean).join(' · ')
   },

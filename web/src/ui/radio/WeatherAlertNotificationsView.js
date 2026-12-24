@@ -12,6 +12,7 @@ import { h } from '../kit/dom.js'
 import { Card, List, Row, Switch } from '../kit/components.js'
 import { icon } from '../kit/icons.js'
 import { t } from '../../l10n.js'
+import { WeatherAlertPlacement } from '../../screen/index.js'
 import { copy, Line, safeScreen } from './support.js'
 
 export function WeatherAlertNotificationsScreen({ app, page = null }) {
@@ -122,7 +123,7 @@ export function WeatherAlertNotificationsScreen({ app, page = null }) {
           Row({
             key: 'tornadoNearby',
             title: t('weather.notifications.tornadoNearby'),
-            subtitle: t('weather.notifications.tornadoNearbyDetail'),
+            subtitle: t('weather.notifications.tornadoNearbyDetail', words.kilometres(WeatherAlertPlacement.nearKilometres)),
             chevron: false,
             trailing: Switch({
               checked: subscriptions.notifiesTornadoNearby === true,

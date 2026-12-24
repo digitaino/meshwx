@@ -1,9 +1,43 @@
 // User-facing text. The tables are the iOS app's Weather.strings, converted by
-// tools/strings-to-json.mjs (docs/PORTING.md §6), plus web-only keys under `web.`.
+// tools/strings-to-json.mjs, and the web client's own (docs/PORTING.md §6).
 //
-// In the browser the app loads a table at boot and hands it to `setStrings`. Under Node (the
-// tests) the English table is read from disk on first use, so a pure module can call `t`
-// without any setup.
+// In the browser the app loads the tables at boot and hands them to `setStrings`. Under Node (the
+// tests) the English ones are read from disk on first use, so a pure module can call `t` without
+// any setup.
+
+/** The languages the client has, each a table from iOS and one of the web's own. */
+export const LOCALES = Object.freeze(['en', 'de', 'es', 'fr', 'it', 'nl', 'pl', 'pt', 'ru', 'uk', 'zh-Hans'])
+
+/** The tables of `web.` keys, by screen, in English only. A browser cannot list a directory. */
+export const WEB_TABLES = Object.freeze([
+  'web.en.json', 'web.connect.en.json', 'web.place.en.json', 'web.radio.en.json',
+  'web.radiosettings.en.json',
+])
+
+/**
+ * The files of one language in merging order: a later one wins. The iOS table is last, so the
+ * web's own only ever fill a gap in it. English carries the `web.` tables, because every other
+ * language falls back to it.
+ */
+export function tableFiles(locale) {
+  const own = [`web.weather.${locale}.json`, `${locale}.json`]
+  return locale === 'en' ? [...WEB_TABLES, ...own] : own
+}
+
+/** One table out of the parsed `tableFiles`, in their order. */
+export const mergeTables = (tables) => Object.assign({}, ...tables)
+
+/**
+ * What `setStrings` takes for `locale`: its merged table, and the English one. `read` resolves to
+ * the parsed file of a name. A file that cannot be read leaves a gap for English to fill, except the
+ * English iOS table, which the client cannot do without.
+ */
+export async function loadTables(locale, read) {
+  const load = async (one) => mergeTables(await Promise.all(tableFiles(one).map((name) =>
+    (name === 'en.json' ? read(name) : read(name).catch(() => ({}))))))
+  const [english, active] = await Promise.all([load('en'), locale === 'en' ? null : load(locale)])
+  return [active ?? english, english]
+}
 
 let table = null
 let fallback = null
@@ -18,26 +52,12 @@ export function setStrings(active, english = null) {
 /** Whether an unknown key throws (tests) or returns the key (production). */
 export function setStrict(value) { strict = value }
 
-function nodeTable() {
+/** One language's merged table, read from disk. Node only. */
+export function readTable(locale) {
   // Synchronous on purpose: `t` is called from pure, synchronous rules.
-  const { readFileSync, readdirSync } = process.getBuiltinModule('node:fs')
-  const { fileURLToPath } = process.getBuiltinModule('node:url')
-  const directory = fileURLToPath(new URL('../strings/', import.meta.url))
-  const read = (name) => {
-    try { return JSON.parse(readFileSync(`${directory}${name}`, 'utf8')) }
-    catch { return {} }
-  }
-  // Every `web.*.en.json`, not a named few: the web-only tables are split by screen and a new
-  // one appears whenever a screen does. A test failing on a key that plainly exists, because
-  // this list had not been added to, is not a failure anybody learns anything from.
-  let web = {}
-  try {
-    for (const name of readdirSync(directory).sort()) {
-      if (/^web\..*\.en\.json$/.test(name) || name === 'web.en.json') web = { ...web, ...read(name) }
-    }
-  } catch { /* no strings directory: `t` falls back to the key, or throws under test */ }
-  // The iOS table wins: a web table only ever fills a gap it has (docs/PORTING.md §6).
-  return { ...web, ...read('en.json') }
+  const { readFileSync } = process.getBuiltinModule('node:fs')
+  return mergeTables(tableFiles(locale).map((name) =>
+    JSON.parse(readFileSync(new URL(`../strings/${name}`, import.meta.url), 'utf8'))))
 }
 
 /**
@@ -45,7 +65,7 @@ function nodeTable() {
  * `%.1f`) or by position (`%1$@`). `%%` is a literal percent sign.
  */
 export function t(key, ...args) {
-  if (table == null && typeof process !== 'undefined' && process.getBuiltinModule) table = nodeTable()
+  if (table == null && typeof process !== 'undefined' && process.getBuiltinModule) table = readTable('en')
   const template = table?.[key] ?? fallback?.[key]
   if (template == null) {
     if (strict) throw new Error(`l10n: no string for key "${key}"`)
@@ -56,7 +76,7 @@ export function t(key, ...args) {
 
 /** True when the active or fallback table holds `key`. */
 export function hasString(key) {
-  if (table == null && typeof process !== 'undefined' && process.getBuiltinModule) table = nodeTable()
+  if (table == null && typeof process !== 'undefined' && process.getBuiltinModule) table = readTable('en')
   return table?.[key] != null || fallback?.[key] != null
 }
 

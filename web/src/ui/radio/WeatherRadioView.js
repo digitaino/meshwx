@@ -267,7 +267,7 @@ export function WeatherRadioScreen({ app, page }) {
 
         Card({ label: WeatherChannel.name, key: 'channel' },
           Row({
-            title: t('weather.about.channelSlot'),
+            title: t('weather.traffic.field.slot'),
             chevron: false,
             // Without a radio, or before its channel sync, the table can be empty: that is not
             // "not on your radio".
@@ -293,7 +293,7 @@ export function WeatherRadioScreen({ app, page }) {
             onclick: () => app.nav.push(WeatherTrafficScreen({ app, page })),
           })),
 
-        Card({ label: t('weather.about.radios'), key: 'radios', foot: t('weather.about.radiosFooter') },
+        Card({ label: t('weather.radio.nearby'), key: 'radios', foot: t('weather.about.radiosFooter') },
           // With one radio there is nothing to choose.
           botRows.length >= 2
             ? checkRow({
@@ -317,7 +317,7 @@ export function WeatherRadioScreen({ app, page }) {
 
         Card({ key: 'clear', foot: t('weather.about.clearFooter', page?.sourceName ?? '') },
           h('div', { class: 'sheet__actions' }, Button({
-            label: t('weather.about.clear'),
+            label: t('weather.radio.delete'),
             kind: 'destructive',
             block: true,
             disabled: snapshot?.source == null,

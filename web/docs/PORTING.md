@@ -141,21 +141,52 @@ with `readsPackedText` returns the bytes it sent, as `data`.
 
 ## 6. Strings
 
-All user-facing text comes from the iOS app's `Weather.strings`, converted to
-`web/strings/<locale>.json` by `tools/strings-to-json.mjs`. Never type English
-into a module. Swift `L10n.Weather.Weather.AreaMap.title` is key
-`weather.areaMap.title` (SwiftGen capitalised each segment; the key in the
-`.strings` file is authoritative, look it up). Call `t('weather.areaMap.title')`
-or `t('weather.alert.until', time)` from `src/l10n.js`; arguments fill `%@`,
-`%d`, `%1$@` in order. `t` throws on an unknown key under test.
+All user-facing text comes from the string tables in `web/strings/`. Never type
+English into a module. Call `t('weather.areaMap.title')` or
+`t('weather.alert.until', time)` from `src/l10n.js`; arguments fill `%@`, `%d`,
+`%1$@` in order. `t` throws on an unknown key under test. Swift
+`L10n.Weather.Weather.AreaMap.title` is key `weather.areaMap.title` (SwiftGen
+capitalised each segment; the key in the `.strings` file is authoritative, look
+it up).
 
-The iOS table no longer holds every key these screens use (`weather.alertsList.*`, `weather.about.*`,
-`weather.radioRow.*` and others), and `t` finds nothing for a key that is gone. Do not keep the
-tool's whole output while that is so: take over the keys a change needs, in all eleven languages,
-with the iOS text.
+There are three kinds of table:
 
-A string the web needs and iOS does not have (Bluetooth pairing, "Connect a
-radio") goes in `web/strings/web.en.json` under a `web.` key.
+| File | Holds | Written by |
+|---|---|---|
+| `<locale>.json` | the iOS app's `Weather.strings`, whole, in eleven languages | `tools/strings-to-json.mjs`; never edit one |
+| `web.weather.<locale>.json` | `weather.` keys the web screens use and the iOS table does not have, in eleven languages | the same tool adds a key; everything else is by hand |
+| `web.en.json`, `web.<screen>.en.json` | text only the web needs (Bluetooth pairing, "Connect a radio"), under a `web.` key, in English | by hand |
+
+The tables merge in the order `tableFiles` in `src/l10n.js` gives them, and a
+later one wins: the `web.` tables, `web.weather.<locale>.json`,
+`<locale>.json`. A key a language does not have is read from the English
+tables. The boot (`loadTables`) and the tests (`readTable`) both go through
+that list. The packaging tools and the single-file build carry every file in
+`web/strings/` as it is, and `sw.js` fetches the `web.weather.` ones when it
+installs. A new table for a screen goes in `WEB_TABLES`.
+
+Run `npm run strings` in `web/` after the app's strings change. A second run
+changes nothing. A key that is gone from iOS stays with the web client while
+anything in `web/src` asks for it: the tool moves its sentence, in every
+language, to `web.weather.<locale>.json`. It never changes or removes an entry
+there. Its report names:
+
+- every key it moved, and every one it dropped because nothing asks for it;
+- every sentence the web uses that iOS reworded, and whether its placeholders
+  changed. Read each on the screen it appears on;
+- every entry of `web.weather.<locale>.json` that iOS has again or that nothing
+  asks for. Delete it by hand.
+
+Where the iOS wording of a key is false on the web (it names a pull, or a
+button the page does not have), the web's wording gets a key of its own under
+`web.` and the code asks for that one, as `web.place.emptyAsk` stands in for
+`weather.empty.ask`. The iOS table wins over an entry with the same key.
+
+`test/Strings.test.js` checks the tables against the code:
+`tools/string-keys.mjs` reads every key `web/src` can ask for. A key built from
+a template (`` `weather.tornadoTag.${word}` ``) has its members listed in the
+test. With the iOS app beside this repository, the test also checks that the
+committed tables are what the tool makes.
 
 ## 7. What not to port
 

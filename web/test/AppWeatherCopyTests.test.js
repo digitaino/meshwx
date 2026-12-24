@@ -163,30 +163,30 @@ describe('Weather copy', () => {
     const alerts = (request) => ['alerts', request]
     assert.equal(
       asks(alerts(WeatherRequest.warning({ identity: 'TO.W.EWX.30' })), ['readings', WeatherRequest.observations]),
-      'Asking WX-AUS for: Tornado Warning, readings',
+      'Update will ask WX-AUS for: Tornado Warning, readings',
     )
     assert.equal(
       asks(alerts(WeatherRequest.warningsTouching({ ugc: 'TXC453' }))),
-      'Asking WX-AUS for: Alerts for Travis County',
+      'Update will ask WX-AUS for: Alerts for Travis County',
     )
     assert.equal(
       asks(alerts(WeatherRequest.warningsTouching({ ugc: 'TXZ192' }))),
-      `Asking WX-AUS for: Alerts for ${tables.zone('TXZ192').name}`,
+      `Update will ask WX-AUS for: Alerts for ${tables.zone('TXZ192').name}`,
     )
     assert.equal(
       asks(alerts(WeatherRequest.warningsTouching({ ugc: 'ZZC999' }))),
-      'Asking WX-AUS for: Alerts for ZZC999',
+      'Update will ask WX-AUS for: Alerts for ZZC999',
     )
     for (const request of [
       WeatherRequest.digest, WeatherRequest.activeWarnings, WeatherRequest.warning({ identity: 'ZZ.Z.EWX.1' }),
-    ]) assert.equal(asks(alerts(request)), 'Asking WX-AUS for: alert list')
+    ]) assert.equal(asks(alerts(request)), 'Update will ask WX-AUS for: alert list')
     assert.equal(
       asks(
         alerts(WeatherRequest.digest),
         ['areaAlerts', WeatherRequest.warningsTouching({ ugc: 'TXZ103' })],
         ['areaAlerts', WeatherRequest.warningsTouching({ ugc: 'TXC113' })],
       ),
-      'Asking WX-AUS for: alert list, alerts for this county and zone',
+      'Update will ask WX-AUS for: alert list, alerts for this county and zone',
     )
   })
 
