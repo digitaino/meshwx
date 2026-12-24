@@ -473,7 +473,7 @@ an identity it holds that the digest no longer lists has ended (section 17.3).
 **At most 25.** A digest lists the 25 identities that expire soonest (the reference bot does list
 25), so a digest of 25 may have been cut. A full digest is 10 + 6 × 25 = 160 bytes, the one message past the 157-byte send limit
 (section 2.1); a bot that keeps every message within 157 lists 24. So a client reads a `count` of
-**24 or more** as possibly cut (section 17.3).
+**24 or more** as possibly cut: it ends fewer warnings (section 17.3) and clears no gap (17.2).
 
 **It speaks for the bot's coverage.** The list is what is active in the area the bot's Coverage
 statement describes (section 10). A bot also answers requests that name places outside that area
@@ -1574,7 +1574,15 @@ Per bot, keep the last `seq` and a short window of the messages accepted (the re
   silence from a bot, anything but the next number is a gap.
 - **A gap means a missed message.** Show it ("messages missed") and let the person ask for the
   bot's Digest (`>d`), or for the one warning the Digest names that never arrived. Do not ask
-  automatically. A Digest built more than 2 minutes after the gap clears it.
+  automatically. Two kinds of Digest clear it. One built more than 2 minutes after the gap was
+  noticed does, whoever asked for it. One that answers your own `>d` or bare `>w` clears every gap
+  you noticed before you sent that request, however recent, because the bot builds the answer after
+  it receives the request. That holds only for a Digest received live from the bot you asked, while
+  you are waiting for that answer; a gap noticed after the first send stays, and so does one the
+  answer's own `seq` reveals. Two more cases leave the gap to the 2-minute rule: a `now` more than 3
+  minutes before your first send, and an answer that does not list a warning you heard from that bot
+  at or after `now − 2 minutes`, still in force and in its area. A Digest with `count` 24 or more
+  may have been cut (section 5) and clears no gap.
 - An out-of-order Warning is not stored when its identity was cancelled in the last hour, or when
   the copy held came from a later `seq` in the last 10 minutes.
 
@@ -1598,7 +1606,9 @@ Per bot, keep the last `seq` and a short window of the messages accepted (the re
 
 1. Ignore a digest whose `now` is older than the digest held from that bot, and one more than 15
    minutes ahead of the phone's clock (17.5).
-2. An identity the digest lists that the client does not hold is one `>w SV.W.EWX.42` away.
+2. An identity the digest lists that the client does not hold is one `>w SV.W.EWX.42` away. It
+   counts as missed until it arrives, its Cancel arrives, a newer Digest replaces the list, or the
+   bot is heard live at or after the expiry the Digest gave it.
 3. A listed identity the client holds takes its expiry from the digest, earlier or later, clamped
    to 14 days past receipt (17.5); for a warning heard at or after `now − 2 minutes` the digest may
    only extend it.
@@ -1865,8 +1875,8 @@ The reference clients treat the list as complete for a place only when all of th
 - the place is inside a bot's area (section 10, or the estimate of 20.2); unknown is not enough;
 - the newest Digest from the bots covering the place (from every bot, when none covers it) was
   built in the last 3 hours 15 minutes and arrived since the radio connected;
-- the radio is connected and nothing is missed (a gap, a warning the Digest named that never
-  arrived, or an upgrade marker, 17.3);
+- the radio is connected and nothing is missed (a gap, a warning the Digest named that still counts
+  as missed, or an upgrade marker, 17.3);
 - that Digest's `feed_health` is neither 255 nor over 60 (section 5);
 - no bot that states its offices completely leaves out the place's office;
 - the place is not a last-known location from a fix more than an hour old;
@@ -1910,7 +1920,7 @@ shares, in exactly the weather that loads it most.
   the same tile; and a Text or Packed text reply only when it answered your own request. Always send `>part`, radar
   loops and every `>f` other than `>f <index>`. Send `>d`, `>w`, `>w <area>` and `>w <identity>`
   anyway while a gap is outstanding (17.2), and `>d`, `>w` and `>w <area>` while the Digest names a
-  warning you do not hold or an upgrade's replacement has not arrived (17.3).
+  warning that still counts as missed or an upgrade's replacement has not arrived (17.3).
 - **Ask only for what is stale.** The reference clients refresh readings older than 70 minutes, a
   forecast older than 12 hours, and the alert list when the newest Digest is older than 3 hours 15
   minutes (or there is none). They ask `>w <zone>` or `>w <county>` for a place outside the bot's
@@ -2088,9 +2098,9 @@ evidence the phone has, not by the name it gives.
   but never the picked bot, a bot a screen is asking, or one holding a warning in force near a
   watched place.
 - An answer fills the five-minute "already heard" rule (19.1) only for the bot that sent it.
-- **The missed-messages line** counts a gap, a warning the Digest named that never arrived, or an
-  upgrade marker (17.3), only from a bot that covers the place and was heard live in the last 3
-  hours, and names that bot; its ask goes to that bot. When no bot is known to cover the place,
+- **The missed-messages line** counts a gap, a warning the Digest named that still counts as missed,
+  or an upgrade marker (17.3), only from a bot that covers the place and was heard live in the last
+  3 hours, and names that bot; its ask goes to that bot. When no bot is known to cover the place,
   every bot counts.
 
 ### 20.5 Say what a request carries
