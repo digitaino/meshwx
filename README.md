@@ -142,8 +142,8 @@ byte, when it hears no echo.
 |---|---|---|---|
 | 1 | Warning: VTEC event, office, ETN, absolute expiry, storm tags, polygon and/or county or zone runs, issue time, and the start when it takes effect later | 15 B + polygon + runs + 2 or 4 (a typical storm warning is 53 B) | on change; a new tornado, severe thunderstorm, flash flood or extreme wind warning once more about two minutes later |
 | 2 | Cancel | 8 B | when a warning ends before its expiry |
-| 3 | Digest: up to 25 active identities with their expiry, plus feed health | 10 B + 6 per warning | every 3 h, a minute after a cancel, on request |
-| 4 | Observations: up to 12 stations in one packet, each with its own age | 9 B + 11 per station + the ages | hourly, on request |
+| 3 | Digest: up to 25 active identities with their expiry, plus feed health | 10 B + 6 per warning + 1 | every 3 h, five minutes after a warning or cancel, on request |
+| 4 | Observations: up to 12 stations in one packet, each with its own age | 9 B + 11 per station + the ages + 1 | hourly, on request |
 | 5 | Forecast: up to 7 whole days for a PFM point | 12 B + 5 per day | every 6 h for the home point, on request |
 | 6 | Text: warning narrative, forecast discussion, space weather, storm reports, rainfall, METAR/TAF, outlook, receiver status | up to 8 chunks of 149 B of text | on request only |
 | 7 | Not available | 6 B | answer to a request the bot cannot serve |
@@ -159,6 +159,10 @@ Either way the answer is v5 messages flooded on `#meshwx`, to everyone, so
 one request serves every app listening. The one difference: an app that
 reads Packed text says so with flags bit 0 of its Request datagram and gets
 text answers in that form; a request by DM or channel text gets Text.
+
+The last byte of a Digest and of Observations is the alert count: how many
+Warnings and Cancels the bot has sent, so that an app that missed packets can
+tell whether any of them was one (spec sections 5 and 17.8).
 
 | Request | Answer |
 |---|---|
@@ -311,7 +315,7 @@ Radar can be added (below); everything narrative is request-only.
 | Job | Every | Sends |
 |---|---|---|
 | `warnings` | 2 min | New and changed warnings in coverage, a Cancel for one that ended early, and one repeat of a tornado, severe thunderstorm, flash flood or extreme wind warning 90 s later |
-| `digest` | 180 min | The active-warning Digest (also a minute after any Cancel) |
+| `digest` | 180 min | The active-warning Digest (also five minutes after a Warning or Cancel goes out, counted from the first one no Digest has followed, at most every 15 min) |
 | `observations` | 60 min, at a fixed minute between :03 and :07 past the hour (the bot's key sets which) | One packet for up to 12 stations within the radius that reported in the last 120 min |
 | `forecast` | 360 min | The forecast for the home point (location `home`: the first home city, resolved when the job runs) |
 | `coverage` | 180 min | The Coverage statement: centre, radius, offices and zones this bot carries |
@@ -332,16 +336,22 @@ Two guards hold whatever the schedule says:
 
 - **A ceiling**: `MCW_SCHEDULED_PACKETS_PER_HOUR` (120) packets an hour for
   every scheduled job together. Tornado, severe thunderstorm, flash flood
-  and extreme wind warnings and their one repeat always go out (and count);
-  past the ceiling everything else waits for room, keeps its state and goes
-  out later. The log says so once an hour, and the Mesh tab's Limits and
-  cooldowns shows it as "Scheduled broadcasts".
+  and extreme wind warnings, their one repeat and the digest always go out
+  (and count); past the ceiling everything else waits for room, keeps its
+  state and goes out later. A `digest` job set by hand to run more often than
+  every 15 minutes waits like the rest. The log says once an hour that jobs
+  wait, and the Mesh tab's Limits and cooldowns shows it as "Scheduled
+  broadcasts".
 - **Restarts are quiet**: when each job last ran, the hour's count and the
   last advert are kept in `data/warning_state.json`, so a restart (or a
   reconnect of the radio) sends no digest, observations, forecast, coverage
-  statement or advert that was not due anyway. Each periodic job's first run
-  after a start also waits a few minutes, by an offset taken from the node's
-  public key, so two bots that boot together do not stay in step.
+  statement or advert that was not due anyway. A digest still owed after a
+  warning or cancel goes out after the restart. The alert count is kept there
+  too; with none saved (a new bot, a lost file, the first start of a version
+  that has it) the bot leaves it off for its first 7 hours of running, and the
+  log says so. Each periodic job's first run after a start also waits a few
+  minutes, by an offset taken from the node's public key, so two bots that
+  boot together do not stay in step.
 
 ### Then manage everything else from the admin portal
 
@@ -652,8 +662,10 @@ starts quiet and checked. In order:
     `Home point:` as expected, products coming in, requests heard.
 13. **Talk to your repeater operators** before the first packet: what the
     bot will send (warnings on change, a digest and coverage statement
-    every 3 h, observations hourly, a forecast every 6 h, at most
-    `MCW_SCHEDULED_PACKETS_PER_HOUR` in any hour, plus answers to requests),
+    every 3 h, a digest five minutes after a warning too, observations
+    hourly, a forecast every 6 h, at most `MCW_SCHEDULED_PACKETS_PER_HOUR` in
+    any hour except for life-safety warnings and the digest, plus answers to
+    requests),
     the area it covers, and whether they want it inside a region scope.
 14. **Then switch transmit on**, in the portal (Radio > Transmit) or with
     `MCW_TX_ENABLED=true` and a restart. The portal refuses while the node
@@ -758,7 +770,7 @@ box) and `deploy/pi.env.example` (receiver Pi) are starting points.
 | `MCW_HOME_STATES` | *(empty)* | Comma-separated states, covered whole |
 | `MCW_HOME_WFOS` | *(empty)* | Comma-separated NWS offices, covered whole |
 | `MCW_COVERAGE` | *(empty)* | `national` = no area filter: the scheduled broadcasts carry every warning the feed has. The only way to get that; empty = the home area, and no home area means nothing is broadcast |
-| `MCW_SCHEDULED_PACKETS_PER_HOUR` | `120` | Ceiling on scheduled packets an hour, every job together; life-safety warnings and their repeat always go. Also on the portal's Limits card |
+| `MCW_SCHEDULED_PACKETS_PER_HOUR` | `120` | Ceiling on scheduled packets an hour, every job together; life-safety warnings, their repeat and the digest always go. Also on the portal's Limits card |
 
 **Portal**
 
@@ -1052,7 +1064,7 @@ right.
 - **Identity**: a radio that is not the node in the saved profile sends no adverts until it is adopted or a new profile is started.
 - **Portal**: no login, so it binds `127.0.0.1` by default and answers only a known `Host` (`MCW_PORTAL_ALLOWED_HOSTS`); state-changing requests need the `X-Requested-With: meshcore-portal` header. The public page gets a redacted bundle.
 - **Coverage fails closed**: a home city that does not resolve, or no coverage at all, means the scheduled area broadcasts send nothing; every warning in the country only with `MCW_COVERAGE=national`.
-- **Scheduled ceiling**: 120 scheduled packets an hour (`MCW_SCHEDULED_PACKETS_PER_HOUR`), life-safety warnings always included; restarts do not re-broadcast.
+- **Scheduled ceiling**: 120 scheduled packets an hour (`MCW_SCHEDULED_PACKETS_PER_HOUR`), life-safety warnings and the digest always go out and count; restarts do not re-broadcast.
 - **Radio region**: frequencies outside `MCW_RADIO_REGION`'s band are refused, and a node found on one has transmit switched off.
 
 ## Roadmap

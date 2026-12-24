@@ -90,7 +90,8 @@ transmits, and it never opens a serial port another process holds).
   resolve before writing `.env`.
 - **Volume.** `MCW_SCHEDULED_PACKETS_PER_HOUR` (120) caps every scheduled job
   together; tornado, severe thunderstorm, flash flood and extreme wind
-  warnings and their one repeat always go and count. A restart no longer
+  warnings, their one repeat and the alert list (at most 4 an hour after
+  alerts) always go and count. A restart no longer
   re-broadcasts the digest, observations, forecast, coverage statement and
   an advert: each job's last run and the last advert are kept in
   `data/warning_state.json`.

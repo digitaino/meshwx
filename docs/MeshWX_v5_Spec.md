@@ -1,6 +1,6 @@
 # MeshWX v5: the weather protocol for MeshCore apps
 
-**Protocol version 5.** Bundle: `protocol.json` version 18, `index.json` version 2,
+**Protocol version 5.** Bundle: `protocol.json` version 19, `index.json` version 2,
 `pfm_points.json` version 2, `zips.json` version 1, text table 1. Updated 24 December 2026.
 
 MeshWX is how a weather bot on a [MeshCore](https://meshcore.co) mesh tells apps about the
@@ -189,8 +189,8 @@ come back as 167 raw bytes, which is reported; 158 to 165 encrypt to 176 and com
 neither frame holds. A region scope adds 4 bytes: 157 bytes of `data` then come back as 171, which
 only v1.16.0 and later reports.
 
-The exception is a full Digest, 25 entries in 160 bytes (section 5). Its sender cannot hear its
-echo.
+The exception is a full Digest, 25 entries in 161 bytes with its alert count (section 5). Its sender
+cannot hear its echo.
 
 Every message fits in one packet. Two kinds of answer can need more than one: a text reply, as Text
 or as Packed text (section 8), and an Area sweep (section 12). Each of their packets is a complete message that carries its own group,
@@ -268,9 +268,12 @@ no dish. Section 18.7 says how to use the source on screen.
 - A bot transmits one batch at a time: an answer never interleaves with a scheduled broadcast, and
   packets leave in `seq` order, except a resend (below), which can follow later packets. The mesh
   can still deliver packets out of order, since two floods may take different paths.
+- **A Digest is built when it is transmitted**, after every packet ahead of it has gone out. It
+  describes the bot's area at its own place in the numbering: every warning active there at that
+  moment is on it, up to the cut (section 5).
 - The counter survives a restart. Before a batch starts, a bot saves the first number the batch will
   not use, so a bot killed part-way comes back ahead of every number it may have used: a client sees
-  a gap, never a repeated `seq`.
+  a gap, never a repeated `seq`. The alert count (section 5) is saved the same way.
 - **A resend is the same bytes.** A bot listens for a repeater's echo of every packet and, when it
   hears none within about 8 seconds (plus up to 2 seconds of jitter), sends the packet once more,
   byte for byte identical, with the same `seq`. It skips the resend when its hourly resend budget
@@ -292,7 +295,10 @@ So a decoder:
 - **ignores flag bits** this document does not define (a sender sets them to 0);
 - **reads every list by its own count** and ignores bytes after the last field it knows. That is
   how a decoder that does not know a Warning's start skips it (section 3.4). Text, Packed text,
-  Request and Area sweep end in a field that runs to the end of the packet, so they cannot grow at the tail;
+  Request and Area sweep end in a field that runs to the end of the packet, so they cannot grow at
+  the tail. A Digest and an Observations batch grow after their alert count (section 5), one field
+  after another in the order the fields were added, and a later field is never sent without the ones
+  before it;
 - **never rejects a message for being longer than a bot sends.** Anything up to 165 bytes of
   `data` is valid;
 - **rejects a message that is shorter than its own fields and counts require.** It may also reject
@@ -465,15 +471,17 @@ an identity it holds that the digest no longer lists has ended (section 17.3).
 
 | Offset | Size | Field | Meaning |
 |---|---|---|---|
-| 4 | 4 | `now` | u32 Unix minutes when the digest was built. The entries are relative to it, so a digest drained from an offline queue hours later still decodes correctly |
+| 4 | 4 | `now` | u32 Unix minutes when the digest was built, which is when it was transmitted (section 2.4). The entries are relative to it, so a digest drained from an offline queue hours later still decodes correctly |
 | 8 | 1 | `feed_health` | How old the newest product the bot holds from its home office is, by that product's own issue time, in units of 4 minutes: `min(255, minutes / 4)`. 255 = 17 hours or more, or none held |
 | 9 | 1 | `count` | 0 to 25 |
 | 10 | 6 × count | entries | Each: `event` u8, `office` u8, `etn` u16, `expires_rel` u16, minutes after `now` (0 to 65535; an expiry already past reads as `now`). A bot sorts them by expiry, soonest first; a decoder must not depend on the order |
+| 10 + 6 × count | 1 | `alerts_sent` | The alert count, below. Present when the packet is longer than 10 + 6 × count |
 
 **At most 25.** A digest lists the 25 identities that expire soonest (the reference bot does list
-25), so a digest of 25 may have been cut. A full digest is 10 + 6 × 25 = 160 bytes, the one message past the 157-byte send limit
-(section 2.1); a bot that keeps every message within 157 lists 24. So a client reads a `count` of
-**24 or more** as possibly cut: it ends fewer warnings (section 17.3) and clears no gap (17.2).
+25), so a digest of 25 may have been cut. A full digest is 10 + 6 × 25 + 1 = 161 bytes, the one
+message past the 157-byte send limit (section 2.1); a bot that keeps every message within 157 lists
+24, in 155 bytes. So a client reads a `count` of **24 or more** as possibly cut: it ends fewer
+warnings (section 17.3) and clears no gap (17.2).
 
 **It speaks for the bot's coverage.** The list is what is active in the area the bot's Coverage
 statement describes (section 10). A bot also answers requests that name places outside that area
@@ -491,8 +499,49 @@ quiet office and a dead feed look the same in this byte, and nothing else on the
 apart; a person can ask `>sat` (section 14), which describes the bot's receiver and how far behind
 the products are running.
 
-A bot sends a Digest every 3 hours, one minute after any Cancel, after the warnings of a bare `>w`,
-and on request (`>d`).
+**The alert count.** `alerts_sent` is the number of Warning and Cancel packets the bot handed to its
+radio before the packet that carries it, modulo 256. A Digest and an Observations batch (section 6)
+carry it, broadcast or sent as an answer. Between two of them it rises by the Warnings and Cancels
+numbered between them, and by any the radio did not confirm, so a client that missed packets there can
+tell whether any was one (section 17.8). What it counts:
+
+| Transmission | Counted |
+|---|---|
+| A new or changed warning, watch, advisory or statement | 1 |
+| The repeat of a new tornado, severe thunderstorm, flash flood or extreme wind warning (3.6) | 1 more: it has its own `seq` |
+| A Cancel | 1 |
+| Each Warning in an answer to `>w` | 1 |
+| A Warning or Cancel the operator sends by hand | 1 |
+| A Warning or Cancel the bot's radio refused or did not confirm | 1, though it uses no `seq`: it may have gone out |
+| A resend for want of an echo (2.4) | 0: the same bytes under the same `seq` |
+| Packets sent again for `>part` | 0: no Warning or Cancel is among them |
+| A Warning the bot held back, or did not transmit because its transmitter is off | 0 |
+| Every other type, the packet that carries the count included | 0 |
+
+- **It is found by length.** No flag announces it. A packet that ends with the last entry has none,
+  and that means the bot states no count. 0 is a count like any other.
+- **It survives a restart.** Before a batch starts, a bot saves the count past the batch's Warnings
+  and Cancels, as it saves `seq` (section 2.4). A bot killed part-way can come back with a count
+  that is too high, never too low.
+- **A bot with no saved count sends none for its first 7 hours of running**, and counts from 0
+  meanwhile. No starting value would be safe, since a client may hold any earlier one. A client
+  compares two counts only within 6 hours (17.8), so it never compares one from before the loss with
+  one from after it.
+- **What may follow it.** The place after the count is reserved for one nibble per entry,
+  `ceil(count / 2)` bytes from offset 11 + 6 × count. No bot sends them. They would never be sent
+  without the count, so the first byte after the entries is always `alerts_sent`. Read that byte and
+  ignore the rest (section 2.5).
+
+**When a bot sends a Digest.**
+
+- Every 3 hours, counted from the last Digest the bot broadcast.
+- Five minutes after it broadcasts a Warning or a Cancel, counted from the first one that no Digest
+  has followed, so a run of alerts does not put it off. At most once every 15 minutes for this
+  reason. Any Digest the bot's radio takes counts as following, an answer to `>d` included. Warnings
+  sent as an answer to `>w` are not broadcasts and do not start the five minutes.
+- After the warnings of a bare `>w`, and on request (`>d`).
+
+A broadcast Digest the bot's radio does not take is tried again five minutes later.
 
 ## 6. Observations (type 4)
 
@@ -513,6 +562,7 @@ Flags nibble: bit 0 = per-station ages present (6.1). Bits 2 and 3: data source.
 | 8 | 1 | `n` | Station count: 1 to 12 with the ages, 1 to 13 without |
 | 9 | 11 × n | stations | Below |
 | 9 + 11 × n | ceil(n / 2) | ages | Only when flags bit 0 is set (6.1) |
+| 9 + 11 × n + ceil(n / 2), or 9 + 11 × n without ages | 1 | `alerts_sent` | The alert count (section 5). Present when the packet is long enough to hold it |
 
 Per station, 11 bytes:
 
@@ -557,9 +607,9 @@ A group the METAR did not carry is sent as that field's unknown value; a bot nev
 default. A station whose report still cannot be encoded is left out and the rest of the batch is
 sent.
 
-A batch of 13 stations is 9 + 11 × 13 = 152 bytes; with ages for 13 it would be 159, past the
-send limit, so the ages cost the thirteenth station and a full batch with ages is
-9 + 11 × 12 + 6 = 147 bytes. The bot drops the farthest station, never the ages.
+A batch of 13 stations without ages is 9 + 11 × 13 + 1 = 153 bytes with its alert count; with ages
+for 13 it would be 160, past the send limit, so the ages cost the thirteenth station and a full batch
+with ages is 9 + 11 × 12 + 6 + 1 = 148 bytes. The bot drops the farthest station, never the ages.
 
 ### 6.1 Per-station ages
 
@@ -575,7 +625,8 @@ A nibble is the age in **10-minute steps**, 0 to 15, rounded half up: 0 to 150 m
 means 150 minutes or more. A station's report time is `ts − 10 × age` minutes. The newest station
 always reads 0.
 
-The ages are all or nothing: flags bit 0 set means every station in the batch has one.
+The ages are all or nothing: flags bit 0 set means every station in the batch has one. The alert
+count, when present, is the byte after them.
 
 ### 6.2 One station
 
@@ -1359,7 +1410,8 @@ These are the defaults; a bot's operator can change them.
 - **Copies** of a request follow the rule in section 11: answered again only when the last answer
   finished going out at least 7 seconds earlier, or 12 for a copy by DM.
 
-A bot builds every answer from what it holds at the moment it replies; only `>part` (14.5)
+A bot builds every answer from what it holds at the moment it replies, and a Digest at the moment it
+is transmitted (section 2.4); only `>part` (14.5)
 repeats bytes already sent, and even a copy of a request is answered afresh (section 11). So a Digest you receive is current
 when it arrives, and asking again for something you hold spends airtime for everyone.
 
@@ -1399,7 +1451,7 @@ its own coverage (section 10):
 |---|---|
 | Warning (section 3) | When one becomes active, and again when it changes materially (3.6). A new tornado, severe thunderstorm, flash flood or extreme wind warning once more about two minutes later |
 | Cancel (section 4) | Once, when a warning it sent ends more than 5 minutes before its expiry |
-| Digest (section 5) | Every 3 hours, and one minute after any Cancel |
+| Digest (section 5) | Every 3 hours, and five minutes after a Warning or a Cancel, counted from the first one no Digest has followed; at most once every 15 minutes for that reason |
 | Observations (section 6) | Every hour, 3 to 7 minutes past it |
 | Forecast (section 7) | For the bot's home point, every 6 hours |
 | Coverage (section 10) | Every 3 hours |
@@ -1428,13 +1480,14 @@ requests only.
 
 - **A ceiling on the schedule.** A bot sends at most 120 scheduled packets an hour (by default). New,
   changed and repeated tornado, severe thunderstorm, flash flood and extreme wind warnings always
-  go out; everything else waits for room.
+  go out, and so does the Digest; both count. Everything else waits for room.
 - **Pacing.** Packets leave at least 2 seconds apart, across batches too, and one batch at a time
   (section 2.4).
 - **Restarts.** After a restart a bot holds its broadcasts until its products are loaded. Each job
   keeps its timer across a restart, so a restart does not send the digest, observations, forecast
   or coverage again early; each also waits a few minutes of jitter fixed by the bot's key, so two
-  bots do not broadcast in step.
+  bots do not broadcast in step. A Digest still owed after an alert goes out after the restart,
+  without that jitter.
 
 ## 16. The preload bundle
 
@@ -1508,7 +1561,7 @@ Estancias de Florida, Fond du Lac), except as the first word (De Queen, Del Rio)
 
 ### 16.3 Versions
 
-The files that carry a `version` are at: `protocol.json` 18, `index.json` 2, `pfm_points.json` 2,
+The files that carry a `version` are at: `protocol.json` 19, `index.json` 2, `pfm_points.json` 2,
 `zips.json` 1. A version goes up when the protocol or the file's contents change in a way a client
 reads.
 
@@ -1582,7 +1635,7 @@ Per bot, keep the last `seq` and a short window of the messages accepted (the re
   answer's own `seq` reveals. Two more cases leave the gap to the 2-minute rule: a `now` more than 3
   minutes before your first send, and an answer that does not list a warning you heard from that bot
   at or after `now − 2 minutes`, still in force and in its area. A Digest with `count` 24 or more
-  may have been cut (section 5) and clears no gap.
+  may have been cut (section 5) and clears no gap. What the alert count adds to these rules is in 17.8.
 - An out-of-order Warning is not stored when its identity was cancelled in the last hour, or when
   the copy held came from a later `seq` in the last 10 minutes.
 
@@ -1614,8 +1667,9 @@ Per bot, keep the last `seq` and a short window of the messages accepted (the re
    only extend it.
 4. An identity the client holds **from that bot** that the digest does not list has ended, with
    these exceptions:
-   - **It is newer than the digest.** Only warnings heard before `now − 2 minutes` can be ended: a
-     warning that went out just before the digest was built may not be in it.
+   - **It is newer than the digest.** Only warnings heard before `now − 2 minutes` can be ended:
+     the two clocks may disagree, and a bot that states no alert count (section 5) may have built the
+     digest before a warning that went out ahead of it.
    - **The list may have been cut.** With `count` 24 or more (section 5), keep a held identity whose
      expiry is at or after the latest expiry the digest lists: it may simply not have fitted.
    - **It is outside the bot's area.** A digest speaks for its bot's coverage only (section 5).
@@ -1700,6 +1754,61 @@ State saved before a client applied these rules is cleaned the same way when it 
   your own whenever it holds the place, which is what the fixed lattice is for. To show a place,
   take the newest picture (by 15-minute step), then the narrowest zoom, fine before coarse; a
   partial tile counts only when its `bounds` reach the place.
+
+### 17.8 The alert count
+
+The reference clients read the alert count (section 5) and do not act on it. A client that does act on
+it must follow these rules. They tell it whether a gap (17.2) hid a Warning or a Cancel.
+
+**Position.** Work with a packet's place in the bot's run, not with its bare `seq`. Each message moves
+the place on by the `forward` of 17.2, and an out-of-order one takes the place that many behind. More
+than 256 packets can pass between two counts, and then a `seq` "between" theirs says nothing.
+
+**Which two to compare.** Below, a carrier is a Digest or an Observations batch that has a count. Two
+carriers A and B from the same bot can be compared when B's position is after A's, there is no restart
+(17.2) between them, and B was received less than **6 hours** after A's time and not before it. A's
+time is the **earlier** of its own (`now` of a Digest, `ts` of Observations) and its arrival: a packet
+can wait hours in a radio's queue, and a bot's clock can run ahead.
+
+**The comparison.** `expected = (B.alerts_sent − A.alerts_sent) mod 256`. `held` is the number of
+distinct positions between A's and B's at which the client received and could decode a Warning or a
+Cancel from that bot, whenever they arrived. A copy (17.2) adds nothing; a repeat under its own `seq`
+does. A Warning counts even when the client did not store it (17.2, last rule): it was received. When a
+late packet fills a position between them, compare again.
+
+| Result | What it means |
+|---|---|
+| `held` = `expected` | None of the packets missed between A and B was a Warning or a Cancel. The gaps between them can be cleared without a Digest |
+| `held` < `expected` | At least one Warning or Cancel did not reach this client. That stands until a Digest settles it or late packets make the two equal |
+| `held` > `expected` | The numbering is not understood. Clear nothing, forget A and start again from B |
+
+**Forget A** also on a restart, on a Digest or an Observations batch without a count, and on a late
+packet that is neither a copy nor one of the missing positions. With no A to compare with, conclude
+nothing.
+
+**A Digest with a count settles what came before it.** It was built when it was transmitted (section
+2.4), so with `count` under 24 it settles every position before its own, without the 2 minutes of 17.2
+and whoever asked for it. Positions after its own stay open. It settles nothing when it leaves out a
+warning the client heard from that bot at or after `now − 2 minutes`, still in force and in its area.
+The 2 minutes for **ending** a held warning (17.3) stay.
+
+**A client must not conclude:**
+
+- that no alert is active, or that one it holds is current: the count is about packets, not weather;
+- which alert was missed, that it was new, or that it was near: it may be a Cancel, a repeat, a Warning
+  sent for somebody's `>w` about another state, or a packet the bot's radio never sent;
+- anything about packets before A or after B, or about an alert the bot held back or never received;
+- anything from a missing count, or from the counts of two different bots.
+
+**Limits.**
+
+- A loss of exactly 256 Warnings and Cancels, or a multiple, between two carriers cannot be seen. It
+  takes a client that is out of range through all of them in under 6 hours, which an outbreak with many
+  `>w` answers could reach.
+- A bot that comes back with an old state file can repeat numbers and count together. The numbers
+  usually show it, as a restart or as out of order; not always.
+- `bot` is two bytes anyone can send (section 20): two bots under one id, or a forged message, make the
+  count meaningless for that id.
 
 ## 18. Showing the weather
 
@@ -2222,8 +2331,9 @@ channel of its operator's choosing. They are for people, not for clients, and ne
 
 1. Add `#meshwx` to the radio; confirm companion firmware 1.15 or newer (section 1.1).
 2. Decode `GRP_DATA` with `data_type` 0xFF10 on the `#meshwx` slot, up to 165 bytes; ignore
-   unknown types and flag bits, read lists by their counts, ignore trailing bytes (2.5). Pass every
-   test vector (Appendix A).
+   unknown types and flag bits, read lists by their counts, ignore trailing bytes (2.5). Read the
+   alert count of a Digest and of Observations by length (section 5), and draw nothing from it beyond
+   17.8. Pass every test vector (Appendix A).
 3. Drop other phones' Requests; keep state per bot; drop copies by `seq` and content; mark gaps
    and let the person ask for the Digest (17.1, 17.2).
 4. Store warnings by `(event, office, etn)`; apply Cancels; apply Digests with the cut, area and
@@ -2295,8 +2405,8 @@ NW, NNW. A flag bit decodes as a boolean named after it.
 |---|---|
 | Warning | `expires` → `expires_min`; `tags` → `tornado`, `flood_source`, `flood_damage` (numbers); `hail` → `hail_qin`; `wind` → `wind_mph`; polygon → `polygon`, a list of absolute `[lat, lon]`; area runs → `areas`, each `{state, county, start, run}`; `issued_before` → `issued_min` (absolute) and `begins_before` → `begins_min` (absolute, `null` when absent or ignored); flags bit 0 → `update` |
 | Cancel | the flags nibble → `reason` (and `flags`) |
-| Digest | `now` → `now_min`; entries keep `expires_rel` and add `expires_min` (absolute) |
-| Observations | `ts` → `ts_min`; per station `temp_f`, `dewpoint_f`, `sky`, `wind_mph`, `gust_mph`, `visibility_mi`, `pressure` → `pressure_inhg` (29 + p / 100, 2 decimals), `humidity_pct`, `feels` → `feels_delta_f`, age nibble → `age_min` (× 10, `null` without ages) |
+| Digest | `now` → `now_min`; entries keep `expires_rel` and add `expires_min` (absolute); `alerts_sent`, no key when not sent |
+| Observations | `ts` → `ts_min`; per station `temp_f`, `dewpoint_f`, `sky`, `wind_mph`, `gust_mph`, `visibility_mi`, `pressure` → `pressure_inhg` (29 + p / 100, 2 decimals), `humidity_pct`, `feels` → `feels_delta_f`, age nibble → `age_min` (× 10, `null` without ages); `alerts_sent`, no key when not sent |
 | Forecast | `issued` → `issued_min`; `first` → `first_period`; per period `high_f`, `low_f`, `pop` → `pop_pct`, `cond` → `sky`, `thunder`, `wintry`, `windy`, `fog`, wind → `wind_dir_deg`, `wind_dir`, `wind_mph` (speed nibble × 5) |
 | Text | as on the wire, flags bit 0 → `cut` |
 | Packed text | as on the wire, flags bit 0 → `cut`; the body → `text`, or `null` when the decoder has no such table |
@@ -2342,3 +2452,7 @@ NW, NNW. A flag bit decodes as a boolean named after it.
 | `packed_text_seven_padding_bits` | Packed text | 34 | One bit of code in the last byte, seven of padding |
 | `packed_text_pad_code` | Packed text | 26 | PAD's whole code, and a byte after it to ignore. Decode only |
 | `packed_text_escape` | Packed text | 68 | ESCAPE for characters of two and three bytes; the tag 0, 0 |
+| `digest_three_entries_alerts_sent` | Digest | 29 | The alert count, 37, after the entries |
+| `digest_empty_alerts_sent` | Digest | 11 | No entries: the byte at offset 10 is the count, 255 |
+| `observations_three_stations_alerts_sent` | Observations | 43 | Without ages the count, 128, follows the stations |
+| `observations_three_stations_ages_alerts_sent` | Observations | 45 | With ages it follows them; the count is 0, which is not a missing one |
