@@ -617,6 +617,48 @@ def test_a_started_radio_refuses_a_second_start():
         asyncio.run(r.start())
 
 
+def test_the_periodic_tasks_are_running_after_a_start(monkeypatch):
+    """The advert, contacts and watchdog loops run while the radio does. Saving
+    the node profile hands the loop to them before start() returns, so they must
+    find the radio running already: one that did not ended there without a word,
+    and the bot never adverted again."""
+    from unittest.mock import AsyncMock, MagicMock
+    mc = MagicMock()
+    mc.self_info = {"public_key": KEY_A, "name": "WX-AUS"}
+    mc.contacts = {}
+    mc.commands = AsyncMock()
+    mc.disconnect, mc.ensure_contacts = AsyncMock(), AsyncMock()
+
+    async def open_any():
+        return mc
+
+    async def quiet(*_a, **_k):
+        await asyncio.sleep(0)                # a serial command: the loop gets the thread back
+
+    r = radio_mod.MeshcoreRadio()
+    monkeypatch.setattr(r, "_open_any", open_any)
+    monkeypatch.setattr(settings, "meshcore_channel", "1")
+    monkeypatch.setattr(settings, "meshwx_channel", "1")
+    monkeypatch.setattr(settings, "status_channel", "")
+    monkeypatch.setattr(settings, "mqtt_enabled", False)
+    monkeypatch.setattr(settings, "tx_enabled", True)
+    for name in ("_query_device", "_identity_check", "_drain_queue", "housekeep_contacts", "_snapshot_profile"):
+        monkeypatch.setattr(r, name, quiet)
+    monkeypatch.setattr(r, "_check_identity_and_band", lambda: None)
+
+    async def go():
+        await r.start()
+        await asyncio.sleep(0.01)
+        tasks = (r._advert_task, r._contacts_task, r._watchdog_task, r._queue_poll_task)
+        ended = [t.get_coro().__qualname__ for t in tasks if t.done()]
+        connected = r.connected
+        await r.stop()
+        left = [t.get_coro().__qualname__ for t in tasks if not t.done()]
+        return ended, connected, left
+    assert asyncio.run(go()) == ([], True, [])       # all alive after start(), none after stop()
+    assert not r.connected
+
+
 def test_a_cancelled_start_closes_the_port_it_opened(monkeypatch):
     closed = []
 

@@ -274,6 +274,84 @@ def test_jitter_fraction_is_stable_and_spread():
     assert sched_mod.jitter_fraction("k", "digest") == sched_mod.jitter_fraction("k", "digest")
 
 
+# -- Observations: a slot on the clock --------------------------------------------------
+
+HOUR = 1_800_000_000 // 3600 * 3600.0
+
+
+async def _obs_times(monkeypatch, tmp_path, start, hours, key=KEY_A, interval=60, last_run=None):
+    """When the observations job runs, over simulated ticks that take 32 s."""
+    clock, ran = [start], []
+    monkeypatch.setattr(sched_mod, "time", SimpleNamespace(time=lambda: clock[0], monotonic=time.monotonic))
+    monkeypatch.setitem(ex.PRODUCT_BUILDERS, "observations",
+                        lambda job, ctx: ran.append(clock[0]) or [v5.encode_cancel(0, 1, event=3, office=35, etn=1)])
+    job = BroadcastJob(id="observations", name="o", product="observations", location_type="coverage",
+                       interval_minutes=interval)
+    s, _ = _sched(monkeypatch, tmp_path, jobs=[job], key=key)
+    if last_run is not None:
+        sched_mod._STATE_PATH.write_text(json.dumps({"warnings": {}, "last_run": {"observations": last_run}}))
+        s._load_state()
+    await s._reload_config()
+    s._plan_start(start)
+    while clock[0] < start + hours * 3600:
+        await s.tick()
+        clock[0] += 32
+    return ran
+
+
+@pytest.mark.asyncio
+async def test_observations_keep_their_minute_of_the_hour(monkeypatch, tmp_path):
+    ran = await _obs_times(monkeypatch, tmp_path, HOUR + 2400, 24 * 4, last_run=HOUR + 360)
+    assert len(ran) == 96                                  # one an hour, none lost to drift
+    minutes = [t % 3600 / 60 for t in ran]
+    assert 3 <= min(minutes) and max(minutes) < 7.6 and max(minutes) - min(minutes) < 0.6
+
+
+@pytest.mark.asyncio
+async def test_the_observations_minute_is_the_bots_own(monkeypatch, tmp_path):
+    first = [(await _obs_times(monkeypatch, tmp_path, HOUR + 2400, 1, last_run=HOUR + 360, key=f"{i:02x}" * 32))[0]
+             for i in range(16)]
+    assert all(HOUR + 3600 + 180 <= t <= HOUR + 3600 + 420 + 32 for t in first)
+    assert len(set(first)) >= 5                            # spread over the four minutes, by ticks of 32 s
+    again = await _obs_times(monkeypatch, tmp_path, HOUR + 2400, 1, last_run=HOUR + 360, key="00" * 32)
+    assert again[0] == first[0]
+
+
+@pytest.mark.asyncio
+async def test_a_two_hour_interval_is_the_same_minute_every_second_hour(monkeypatch, tmp_path):
+    ran = await _obs_times(monkeypatch, tmp_path, HOUR + 2400, 12, interval=120, last_run=HOUR + 360)
+    assert len(ran) == 6 and all(abs(y - x - 7200) < 40 for x, y in zip(ran, ran[1:]))
+
+
+@pytest.mark.asyncio
+async def test_a_half_hour_interval_adds_the_minute_half_an_hour_later(monkeypatch, tmp_path):
+    ran = await _obs_times(monkeypatch, tmp_path, HOUR + 2400, 6, interval=30, last_run=HOUR + 2160)
+    minutes = [t % 3600 / 60 for t in ran]
+    assert len(ran) == 12 and all(3 <= m % 30 < 7.6 for m in minutes)
+    assert {m >= 30 for m in minutes[::2]} != {m >= 30 for m in minutes[1::2]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("minute", range(0, 60, 7))
+@pytest.mark.parametrize("ago", [60, 900, 1800, 3000, 3500])
+async def test_the_first_start_on_a_saved_run_time_neither_doubles_nor_leaves_a_gap(monkeypatch, tmp_path,
+                                                                                    minute, ago):
+    """A state file from a bot that ran at any other minute: the next batch is
+    not a repeat within ten minutes, and comes before the last one is stale to
+    apps (70 minutes)."""
+    start = HOUR + minute * 60
+    ran = await _obs_times(monkeypatch, tmp_path, start, 3, last_run=start - ago)
+    assert 600 <= ran[0] - (start - ago) <= 70 * 60 + 32
+    assert all(y - x >= 600 for x, y in zip(ran, ran[1:]))
+
+
+@pytest.mark.asyncio
+async def test_a_missed_slot_is_made_up_and_the_next_one_kept(monkeypatch, tmp_path):
+    ran = await _obs_times(monkeypatch, tmp_path, HOUR + 1800, 2, last_run=HOUR - 3600 + 300)   # down over the slot
+    assert ran[0] - (HOUR + 1800) <= sched_mod.START_JITTER_MAX_S + 32
+    assert 3 <= ran[1] % 3600 / 60 < 7.6 and ran[1] - ran[0] < 3600
+
+
 def test_a_mock_radio_never_breaks_the_state_file(monkeypatch, tmp_path):
     s, _ = _sched(monkeypatch, tmp_path)
     s.radio.last_advert_at = MagicMock()                  # not a number: nothing saved for it

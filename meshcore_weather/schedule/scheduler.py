@@ -20,6 +20,11 @@ Two more guards for a bot nobody is watching:
 - a per-bot jitter, from the node's public key, on when each periodic job
   first runs after a start, so two bots that boot together do not stay in
   lock-step.
+
+Most jobs count their interval from their last run. Two follow their data
+instead: observations go out at a fixed minute of the hour, just after the
+hourly reports arrive (OBS_SLOT_S), and radar counts its interval from the
+time the picture was taken (executor._build_radar).
 """
 
 from __future__ import annotations
@@ -28,6 +33,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import time
 from collections import deque
 from pathlib import Path
@@ -40,7 +46,13 @@ from meshcore_weather.parser.weather import WeatherStore
 from meshcore_weather.protocol import v5
 from meshcore_weather.protocol import v5_builders as b
 from meshcore_weather.protocol.coverage import Coverage
-from meshcore_weather.schedule.executor import area_blocked, BroadcastExecutor, ExecutorContext
+from meshcore_weather.schedule.executor import (
+    RADAR_LOOK_AGAIN_S,
+    BroadcastExecutor,
+    ExecutorContext,
+    area_blocked,
+    radar_spacing_min,
+)
 from meshcore_weather.schedule.models import BroadcastConfig
 from meshcore_weather.schedule.store import CONFIG_PATH, load_config, save_config
 
@@ -54,6 +66,17 @@ DIGEST_AFTER_CANCEL_S = 60
 # fraction taken from the node's key and the job (and at most a quarter of
 # the job's interval). The warnings job is not delayed: it sends changes only.
 START_JITTER_MAX_S = 300
+# Observations go out this long past the UTC hour, plus up to the spread by a
+# fraction taken from the node's key and the job, so between :03 and :07.
+# Stations report at :51 to :56 and the collectives with those reports are in
+# the store by about :01: a few minutes earlier sends the last hour's readings,
+# every minute later sends the same ones a minute older. Reports that come only
+# from the internet fill (fill_grace_min) miss the slot and go an hour later.
+OBS_SLOT_S = 180
+OBS_SLOT_SPREAD_S = 240
+# A slot this soon after a run (a late one, or Send now) is skipped: the same
+# readings again. At most a quarter of the interval.
+OBS_SLOT_SKIP_S = 600
 CEILING_LOG_EVERY_S = 3600
 BLOCKED_LOG_EVERY_S = 3600
 
@@ -114,11 +137,11 @@ class Scheduler:
         self._tx_lock = asyncio.Lock()
         self._last_tx = 0.0
         self._warning_state: dict[str, dict] = {}
-        # The radar job's last judged picture ({"judged": taken_min, "wet": bool}),
-        # and when each radar tile last went on air, (south, west, zoom,
-        # taken_min) -> unix: the `>radar` answers' five minutes share it, so a
-        # tile the schedule just sent is not sent again as an answer, nor the
-        # other way round.
+        # The radar job's last judged picture ({"judged": taken_min, "wet": bool,
+        # "sent": taken_min of the last one it put on the air}), and when each
+        # radar tile last went on air, (south, west, zoom, taken_min) -> unix:
+        # the `>radar` answers' five minutes share it, so a tile the schedule
+        # just sent is not sent again as an answer, nor the other way round.
         self._radar_state: dict = {}
         self.radar_on_air: dict[tuple[int, int, int, int], float] = {}
         self._digest_due_at: float | None = None
@@ -283,8 +306,8 @@ class Scheduler:
             logger.warning("Could not write warning state: %s", e)
 
     def _plan_start(self, now: float) -> None:
-        """When each job may first run after this start: not before its
-        restored last run plus its interval (a restart is not a reason to
+        """When each job may first run after this start: not before its next
+        run counted from the restored last one (a restart is not a reason to
         send the digest again), and a periodic job not before its own offset
         either (up to START_JITTER_MAX_S, from the node key), so bots that
         boot together drift apart and this bot's jobs do not all leave in
@@ -292,10 +315,14 @@ class Scheduler:
         seed = self._jitter_seed()
         self._hold_until = {}
         for job in self._config.jobs:
-            interval = job.interval_minutes * 60
-            due = self._last_run.get(job.id, 0.0) + interval
+            if job.product == "radar" and "sent" not in self._radar_state and "judged" in self._radar_state:
+                # A state file without the last sent picture's time: it was
+                # taken no later than the last one judged, or the last send.
+                self._radar_state["sent"] = min(self._radar_state["judged"],
+                                                int(self._last_run.get(job.id, 0.0) // 60))
+            due = self._next_due(job)
             if job.product != "warnings":
-                span = min(START_JITTER_MAX_S, interval * 0.25)
+                span = min(START_JITTER_MAX_S, job.interval_minutes * 60 * 0.25)
                 due = max(due, now + jitter_fraction(seed, job.id) * span)
             if due > now:
                 self._hold_until[job.id] = due
@@ -304,10 +331,25 @@ class Scheduler:
             logger.info("Restored job run times: %s", ", ".join(f"{j} in {int(t - now)}s" for t, j in waiting)
                         or "every job is due")
 
+    def _next_due(self, job) -> float:
+        """The earliest time the job's next run is due, from its last one
+        (0.0: it has never run, so now). Without what _hold_until adds."""
+        last = self._last_run.get(job.id, 0.0)
+        interval = job.interval_minutes * 60
+        if job.product == "radar":
+            # No picture taken before this can go out. After it the job looks
+            # every minute, and the picture's own time decides.
+            sent = self._radar_state.get("sent")
+            return (sent + radar_spacing_min(job)) * 60.0 if sent else 0.0
+        if job.product == "observations" and last:
+            # Slots on the UTC clock: every interval_minutes, at this bot's minute.
+            slot = OBS_SLOT_S + jitter_fraction(self._jitter_seed(), job.id) * OBS_SLOT_SPREAD_S
+            after = last + min(OBS_SLOT_SKIP_S, interval * 0.25)
+            return slot + math.ceil((after - slot) / interval) * interval
+        return last + interval if last else 0.0
+
     def _due(self, job, now: float) -> bool:
-        if now < self._hold_until.get(job.id, 0.0):
-            return False
-        return now - self._last_run.get(job.id, 0.0) >= job.interval_minutes * 60
+        return now >= max(self._next_due(job), self._hold_until.get(job.id, 0.0))
 
     # -- the ceiling on scheduled packets --
 
@@ -461,6 +503,11 @@ class Scheduler:
         now = time.time()
         self._last_run[job.id] = now
         self._hold_until.pop(job.id, None)
+        if job.product == "radar":
+            # Nothing sent, so no picture to count from (no home, no dish, the
+            # radio refused it): try again an interval from now. A send below
+            # replaces this with the next look.
+            self._hold_until[job.id] = now + job.interval_minutes * 60
         self._total_runs[job.id] = self._total_runs.get(job.id, 0) + 1
         if not msgs:
             self._last_msg_count[job.id] = 0
@@ -480,6 +527,7 @@ class Scheduler:
             self._last_result[job.id]["note"] = ctx.note
         if n and ctx.radar_sent:
             self._radar_on_air(ctx.radar_sent, msgs[0])
+            self._hold_until[job.id] = time.time() + RADAR_LOOK_AGAIN_S
         self._total_bytes[job.id] = self._total_bytes.get(job.id, 0) + nbytes
         activity_log.record(EventDir.OUT, "broadcast",
                             f"Job {job.id}: {n} msg(s), {nbytes}B ({job.product})",
@@ -494,7 +542,7 @@ class Scheduler:
         self.radar_on_air[sent["key"]] = now
         for key in [k for k, t in self.radar_on_air.items() if now - t > settings.radar_window_s]:
             del self.radar_on_air[key]
-        self._radar_state.update(judged=sent["judged"], wet=sent["wet"])
+        self._radar_state.update(judged=sent["judged"], wet=sent["wet"], sent=sent["judged"])
         tile, picture, frame = sent["cut"]
         audit.record(request="(scheduled)", sender="", tile=tile, picture=picture, frame=frame,
                      packet=packet, now=now)
@@ -606,8 +654,7 @@ class Scheduler:
         if job is None:
             return {"job_id": job_id, "found": False}
         last_run = self._last_run.get(job_id, 0.0)
-        next_due = max(last_run + job.interval_minutes * 60 if last_run else now,
-                       self._hold_until.get(job_id, 0.0))
+        next_due = max(self._next_due(job) or now, self._hold_until.get(job_id, 0.0))
         return {
             "job_id": job_id, "found": True, "enabled": job.enabled,
             "last_run_unix": last_run if last_run else None,

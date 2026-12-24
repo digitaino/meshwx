@@ -1253,21 +1253,31 @@ its own coverage (section 10):
 | Warning (section 3) | When one becomes active, and again when it changes materially (3.6). A new tornado, severe thunderstorm, flash flood or extreme wind warning once more about two minutes later |
 | Cancel (section 4) | Once, when a warning it sent ends more than 5 minutes before its expiry |
 | Digest (section 5) | Every 3 hours, and one minute after any Cancel |
-| Observations (section 6) | Every hour |
+| Observations (section 6) | Every hour, 3 to 7 minutes past it |
 | Forecast (section 7) | For the bot's home point, every 6 hours |
 | Coverage (section 10) | Every 3 hours |
-| Radar (section 13) | Only when the operator adds it: each new picture while there is precipitation near home, at most one every 15 minutes, and one picture more when it clears |
+| Radar (section 13) | Only when the operator adds it: each new picture while there is precipitation near home, at most one per 15 minutes of picture time (see below), and one picture more when it clears |
 
 The intervals are the defaults; an operator can change them. Text and Area sweeps answer requests
 only.
 
+- **Observations.** Stations report shortly before the hour, so the batch goes out at a fixed minute
+  just after it, between :03 and :07 UTC. The bot's key sets which, so two bots do not send
+  together. Every 2 hours is that minute of every second hour; every 30 minutes adds the same
+  minute half an hour later. A batch goes out at another time when the minute was missed (the bot
+  was down, or waited for the ceiling below), when the operator sends one by hand, and on a bot's
+  first run. When such a batch leaves less than 10 minutes before the usual minute, that one is
+  skipped (7.5 minutes with a 30-minute interval).
 - **Radar.** The operator sets a distance from the home point (the coverage radius unless they
   change it) and what counts: any precipitation, moderate and heavier, or heavy only. The tile is
   the narrowest one on the lattice (13.1) that holds the whole circle, one packet per picture. The
   bot looks for a new picture every minute and judges each picture once: precipitation at or above
   the level in a cell within the distance sends it, at most one picture per 15, 30 or 60 minutes
-  as the operator chooses. A tile sent as an answer in the last 5 minutes is not sent again, and a
-  broadcast tile starts the same 5 minutes for `>radar` (13.4).
+  as the operator chooses. That interval is between the times the pictures were taken, and a picture
+  up to 5 minutes short of it counts, because they are not taken at even intervals; two broadcasts
+  can be closer together than the interval when a picture reaches the bot late. A tile sent as an
+  answer in the last 5 minutes is not sent again, and a broadcast tile starts the same 5 minutes for
+  `>radar` (13.4).
 
 - **A ceiling on the schedule.** A bot sends at most 120 scheduled packets an hour (by default). New,
   changed and repeated tornado, severe thunderstorm, flash flood and extreme wind warnings always

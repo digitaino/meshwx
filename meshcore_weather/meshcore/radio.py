@@ -287,6 +287,18 @@ class MeshcoreRadio:
             self._running = False
             raise
         self._running = True
+        self._start_periodic_tasks()
+
+    def _start_periodic_tasks(self) -> None:
+        """Re-advert, refresh contacts, watch the link, poll the node's queue.
+        Each loop runs while `_running`, so it is started once that is set:
+        a task made earlier in start() gets its first turn at the next serial
+        command, finds the radio not running yet and ends without a word."""
+        self._advert_task = asyncio.create_task(self._advert_loop())
+        self._contacts_task = asyncio.create_task(self._contacts_loop())
+        self._watchdog_task = asyncio.create_task(self._link_watchdog())
+        if self._queue_poll_task is None or self._queue_poll_task.done():
+            self._queue_poll_task = asyncio.create_task(self._queue_poll_loop())
 
     async def _open_any(self) -> MeshCore:
         """Open the configured port, or the first port on which a companion
@@ -619,8 +631,6 @@ class MeshcoreRadio:
         # reply to its fetch, and a Request datagram in the queue stalled it.
         self._mc.subscribe(EventType.MESSAGES_WAITING, self._on_messages_waiting)
         await self._drain_queue()
-        if self._queue_poll_task is None or self._queue_poll_task.done():
-            self._queue_poll_task = asyncio.create_task(self._queue_poll_loop())
 
         # Node clock: GRP_TXT carries a sender timestamp that repeaters use to
         # dedupe, so a node with a dead clock repeats hashes. Sync it from us.
@@ -662,11 +672,6 @@ class MeshcoreRadio:
             logger.warning("Advert held: this radio is not the node in the profile (adopt it under Radio > Hardware)")
         elif not self._restored_advert_fresh():
             await self._send_advert()
-
-        # Periodic tasks: re-advert, refresh contacts, watch the link
-        self._advert_task = asyncio.create_task(self._advert_loop())
-        self._contacts_task = asyncio.create_task(self._contacts_loop())
-        self._watchdog_task = asyncio.create_task(self._link_watchdog())
 
         logger.info("Meshcore radio connected. Node: %s", self._mc.self_info.get("name") or self._mc.self_info.get("adv_name", "?"))
         logger.info("Radio TX: %s", "ENABLED" if settings.tx_enabled
@@ -755,7 +760,7 @@ class MeshcoreRadio:
 
     async def stop(self) -> None:
         self._running = False
-        for task in (self._advert_task, self._contacts_task, self._watchdog_task):
+        for task in (self._advert_task, self._contacts_task, self._watchdog_task, self._queue_poll_task):
             if task:
                 task.cancel()
                 try:

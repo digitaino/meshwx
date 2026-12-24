@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,6 +32,7 @@ NOW = datetime(2026, 9, 20, 23, 49, tzinfo=timezone.utc)
 TAKEN_MIN = 29832458            # 2026-09-20 23:38 UTC
 DALLAS = (32.78, -96.80)
 LUBBOCK = (33.58, -101.85)
+T0 = 1_800_000_000 // 60 * 60
 
 
 @pytest.fixture(autouse=True)
@@ -121,7 +123,7 @@ async def test_precipitation_in_the_area_sends_the_tile_and_starts_its_window(mo
     assert (out["south"], out["west"], out["zoom"]) == area.area_tile(*DALLAS, 60)
     result = sched.job_status("radar")["last_result"]
     assert result["packets"] == 1 and "precipitation within 60 km of home" in result["note"]
-    assert sched._radar_state == {"judged": TAKEN_MIN, "wet": True}
+    assert sched._radar_state == {"judged": TAKEN_MIN, "wet": True, "sent": TAKEN_MIN}
     assert (out["south"], out["west"], out["zoom"], TAKEN_MIN) in sched.radar_on_air
     lines = (tmp_path / "radar_audit.jsonl").read_text().splitlines()
     assert json.loads(lines[0])["request"] == "(scheduled)"
@@ -156,6 +158,81 @@ async def test_one_more_picture_goes_when_the_area_clears(monkeypatch, tmp_path)
     assert await sched._run(sched.current_config().get_job("radar"), sched.context()) == 1
     assert "no precipitation left" in sched.job_status("radar")["last_result"]["note"]
     assert sched._radar_state["wet"] is False
+
+
+def _pictures(monkeypatch, sched, arrivals):
+    """The fixture picture as a series: (taken minute, minute it reached the
+    bot), both counted from T0. Returns the clock to move, in seconds."""
+    import meshcore_weather.schedule.executor as ex
+    import meshcore_weather.schedule.scheduler as sched_mod
+    from meshcore_weather.radar import service as service_mod
+    clock = [T0]
+    fake = SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0])
+    monkeypatch.setattr(sched_mod, "time", fake)
+    monkeypatch.setattr(ex, "time", fake)
+    radar = service_mod.shared()
+
+    def tile_at(south, west, zoom, now=None):
+        here = [t for t, on_disk in arrivals if T0 + on_disk * 60 <= clock[0]]
+        if not here:
+            return None
+        tile, picture, frame = radar.tile_at(south, west, zoom)
+        return tile, replace(picture, taken=datetime.fromtimestamp(T0 + max(here) * 60, timezone.utc)), frame
+    monkeypatch.setattr(service_mod, "_shared", SimpleNamespace(available=True, tile_at=tile_at))
+    return clock
+
+
+async def _radar_run(monkeypatch, sched, sent, arrivals, minutes, **job):
+    """(taken, sent) minutes from T0 of every picture the job puts on the air."""
+    clock = _pictures(monkeypatch, sched, arrivals)
+    sched._config.jobs = [_job(within_km=60, **job)]
+
+    async def keep():
+        pass
+    monkeypatch.setattr(sched, "_reload_config", keep)
+    out = []
+    while clock[0] < T0 + minutes * 60:
+        before = len(sent)
+        await sched.tick()
+        out += [(v5.decode(p)["taken_min"] - T0 // 60, (clock[0] - T0) / 60) for p in sent[before:]]
+        clock[0] += 30
+    return out
+
+
+async def test_the_interval_counts_from_the_pictures_not_the_sends(monkeypatch, tmp_path):
+    """Pictures every 15 minutes, on disk 12 minutes after they were taken. The
+    second one sent is a wait late (the bot was busy), and the ones after it
+    still go out within a minute of arriving, not 30 minutes after that send."""
+    sched, sent = _scheduler(monkeypatch, tmp_path)
+    sched._hold_until["radar"] = T0 + 25 * 60                  # the first look comes 13 min after the picture
+    arrivals = [(t, t + 12) for t in range(0, 200, 15)]
+    out = await _radar_run(monkeypatch, sched, sent, arrivals, 200, interval_minutes=30)
+    assert [t for t, _ in out] == [0, 30, 60, 90, 120, 150, 180]
+    assert all(at - (t + 12) <= 1 for t, at in out[1:])
+
+
+async def test_at_most_one_picture_per_interval(monkeypatch, tmp_path):
+    """Uneven pictures: one taken 26 minutes after the last one sent goes, one
+    24 minutes after does not and is not kept for later."""
+    sched, sent = _scheduler(monkeypatch, tmp_path)
+    arrivals = [(t, t + 10) for t in (0, 14, 26, 40, 50, 60, 84, 86)]
+    out = await _radar_run(monkeypatch, sched, sent, arrivals, 110, interval_minutes=30)
+    assert [t for t, _ in out] == [0, 26, 60, 86]
+
+
+@pytest.mark.parametrize("state, last_run_min, first", [
+    ({"judged": 0, "wet": True}, 13, 30),           # the last one sent was the last one judged
+    ({"judged": 0, "wet": False}, -600, 15),        # dry since: nothing to wait for
+])
+async def test_a_state_file_without_the_sent_picture(monkeypatch, tmp_path, state, last_run_min, first):
+    sched, sent = _scheduler(monkeypatch, tmp_path)
+    sched._radar_state = {**state, "judged": T0 // 60 + state["judged"]}
+    sched._last_run["radar"] = T0 + last_run_min * 60.0
+    sched._config.jobs = [_job(within_km=60, interval_minutes=30)]
+    sched._plan_start(T0)
+    arrivals = [(t, t + 12) for t in (0, 15, 30, 45)]
+    out = await _radar_run(monkeypatch, sched, sent, arrivals, 60, interval_minutes=30)
+    assert out[0][0] == first and out[0][1] <= first + 13
 
 
 async def test_heavy_only_ignores_lighter_precipitation(monkeypatch, tmp_path):

@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 REPEAT_AFTER_S = 90          # life-safety warnings go out once more after this
 RADAR_LOOK_AGAIN_S = 60      # radar with no new picture yet: look again after this
+RADAR_EARLY_MIN = 5          # pictures are not taken exactly 15 minutes apart: one this much early still counts
 
 
 @dataclass
@@ -60,14 +61,21 @@ class ExecutorContext:
     # Send what there is (the portal's Send now), whatever the weather.
     force: bool = False
     # Radar, both owned by the scheduler: what the radar job last judged
-    # ({"judged": taken_min, "wet": bool}), and when each tile last went on
-    # air, keyed (south, west, zoom, taken_min), which the `>radar` answers share.
+    # and sent ({"judged": taken_min, "wet": bool, "sent": taken_min}), and
+    # when each tile last went on air, keyed (south, west, zoom, taken_min),
+    # which the `>radar` answers share.
     radar_state: dict = field(default_factory=dict)
     radar_on_air: dict = field(default_factory=dict)
     # Set by the radar job when it builds a packet: what to record once the
     # radio takes it. `radar_info` describes the tile, for the portal.
     radar_sent: dict | None = None
     radar_info: dict | None = None
+
+
+def radar_spacing_min(job: BroadcastJob) -> int:
+    """The least time between two pictures the radar job sends, in minutes,
+    by when they were taken."""
+    return max(1, job.interval_minutes - RADAR_EARLY_MIN)
 
 
 def area_blocked(job: BroadcastJob, ctx: ExecutorContext) -> bool:
@@ -278,7 +286,9 @@ def _build_radar(job: BroadcastJob, ctx: ExecutorContext) -> list[bytes]:
     there is precipitation within the job's distance of home, one more when it
     has gone, and nothing while it stays dry. Until there is a picture it has
     not judged it looks again every minute, so a picture goes out within a
-    minute of reaching the bot."""
+    minute of reaching the bot. The job's interval is between the times the
+    pictures were taken, not between sends: pictures arrive on their own
+    clock, and a timer from the last send left a newer one waiting."""
     from meshcore_weather.radar import area
     from meshcore_weather.radar import service as radar_service
     if area_blocked(job, ctx):
@@ -318,6 +328,9 @@ def _build_radar(job: BroadcastJob, ctx: ExecutorContext) -> list[bytes]:
         if taken <= state.get("judged", -1):
             ctx.retry_in_s, ctx.quiet = RADAR_LOOK_AGAIN_S, True
             return []
+        if "sent" in state and taken < state["sent"] + radar_spacing_min(job):
+            ctx.retry_in_s, ctx.quiet = RADAR_LOOK_AGAIN_S, True      # too close to the last one sent
+            return []
         dry = (f"{area.RADAR_DRY[level]} within {km:g} km of home on the {at} picture" if seen["known"]
                else f"the {at} picture does not reach home")
         if not wet and not state.get("wet"):
@@ -332,6 +345,7 @@ def _build_radar(job: BroadcastJob, ctx: ExecutorContext) -> list[bytes]:
             return []
     elif on_air:
         ctx.reason = f"the {at} picture went out in the last {settings.radar_window_s // 60 or 1} min"
+        ctx.retry_in_s = RADAR_LOOK_AGAIN_S
         return []
     msg = b.radar_message(ctx.seq.next(), ctx.bot, tile, picture, frame)
     if msg is None:
