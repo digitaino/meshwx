@@ -515,7 +515,7 @@ Per station, 11 bytes:
 | 2 | `station` | u16 index into `index.json` `stations` (ICAO codes) |
 | 1 | `temp` | i8 °F; −128 = unknown (a report without a temperature is not sent, so in practice never) |
 | 1 | `dewpoint` | i8 °F; −128 = unknown |
-| 1 | `dir_sky` | High nibble: wind direction on a 16-point compass (0 N, 4 E, 8 S, 12 W). Low nibble: sky code (`protocol.json` `sky_codes`, section 18.6); 15 when the report has no cloud or weather group |
+| 1 | `dir_sky` | High nibble: wind direction on a 16-point compass (0 N, 4 E, 8 S, 12 W). Low nibble: sky code (`protocol.json` `sky_codes`, section 18.6); 15 when the report has no cloud group and no weather that sets a code (below) |
 | 1 | `wind` | u8 mph; 255 = unknown |
 | 1 | `gust` | u8 mph; 0 = none |
 | 1 | `visibility` | u8 whole statute miles, rounded down (1/2SM and M1/4SM are 0, 1 1/2SM is 1); 255 = unknown |
@@ -526,6 +526,24 @@ Per station, 11 bytes:
 The direction nibble has no unknown value: a calm wind sends 0 with speed 0, and a variable wind
 (VRB) or a report with no wind group also sends 0. So direction 0 with a speed above 0 means north
 or variable.
+
+Temperature and dewpoint are rounded once, from the tenths of a degree Celsius in the report's
+remarks (`T02330128`) when it has them, otherwise from its whole degrees.
+
+The sky code holds one condition. Weather comes first, in this order: thunderstorm (in the vicinity
+too), snow, rain, drizzle, fog, haze, smoke. Without any of those it is the greatest cloud cover,
+and mist only when the sky is otherwise clear or not given. So a cloud code does not rule out mist;
+the visibility shows it.
+
+| In the METAR | Sky code |
+|---|---|
+| Freezing, shallow, partial or patchy fog (`FZFG`, `MIFG`, `PRFG`, `BCFG`) | fog |
+| Fog in the vicinity (`VCFG`) | not sent, because it is not at the station |
+| Vertical visibility (`VV003`, the sky is hidden) | overcast |
+| Ice pellets, small hail or snow pellets, snow grains, ice crystals (`PL`, `GS`, `SG`, `IC`) | snow |
+| Hail (`GR`) | thunderstorm |
+| Unidentified precipitation (`UP`) | snow at 32 °F or below, otherwise rain |
+| Dust, sand and squalls (`DU`, `SA`, `BLDU`, `BLSA`, `SQ`) | not sent; the cloud cover is |
 
 A group the METAR did not carry is sent as that field's unknown value; a bot never fills in a
 default. A station whose report still cannot be encoded is left out and the rest of the batch is

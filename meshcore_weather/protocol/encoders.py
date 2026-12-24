@@ -121,6 +121,48 @@ def metar_observed_at(metar_text: str, near: datetime) -> datetime | None:
     return None
 
 
+# A present weather group: intensity, vicinity, descriptors, phenomena. Matched
+# whole so a word that merely contains "SN" is not snow.
+_METAR_WX_RE = re.compile(r"^[+-]?(VC)?((?:TS|SH|FZ|MI|PR|BC|DR|BL)*)"
+                          r"((?:RA|SN|DZ|GR|GS|PL|IC|SG|UP|FG|BR|HZ|FU)*)$")
+
+# Phenomenon -> sky code. Codes the wire has no value for take the nearest:
+# ice pellets, small hail or snow pellets, snow grains and ice crystals are
+# snow, and hail is a thunderstorm. UP (precipitation an automatic station
+# could not identify) depends on the temperature; see parse_metar.
+_METAR_WX_SKY = {
+    "RA": SKY_RAIN, "SN": SKY_SNOW, "DZ": SKY_DRIZZLE, "GR": SKY_THUNDERSTORM,
+    "GS": SKY_SNOW, "PL": SKY_SNOW, "IC": SKY_SNOW, "SG": SKY_SNOW,
+    "FG": SKY_FOG, "BR": SKY_MIST, "HZ": SKY_HAZE, "FU": SKY_SMOKE,
+}
+
+# The nibble holds one condition, so the first of these in the report wins.
+# The code numbers are not a ranking. All but mist also replace cloud cover.
+_METAR_WX_ORDER = (SKY_THUNDERSTORM, SKY_SNOW, SKY_RAIN, SKY_DRIZZLE,
+                   SKY_FOG, SKY_HAZE, SKY_SMOKE, SKY_MIST)
+
+_METAR_CLOUDS = (("CLR", SKY_CLEAR), ("SKC", SKY_CLEAR), ("FEW", SKY_FEW),
+                 ("SCT", SKY_SCATTERED), ("BKN", SKY_BROKEN), ("OVC", SKY_OVERCAST))
+
+# Remarks group TsTTTsDDD: temperature and dewpoint in tenths of a degree
+# Celsius, s = 1 for negative. The dewpoint may be missing or slashed out.
+_METAR_TENTHS_RE = re.compile(r"^T([01])(\d{3})(?:([01])(\d{3})|/{4})?$")
+
+
+def _metar_temp_f(whole_c: int, sign: str | None, tenths: str | None) -> int:
+    """Whole Fahrenheit, from the tenths when the report has them.
+
+    The two groups are the same reading, so tenths more than 1.5 C away from
+    the whole degrees are a typing error (often the sign) and are ignored.
+    """
+    c = float(whole_c)
+    if tenths is not None:
+        exact = int(tenths) / 10 * (-1 if sign == "1" else 1)
+        if abs(exact - whole_c) <= 1.5:
+            c = exact
+    return round(c * 9 / 5 + 32)
+
+
 def parse_metar(metar_text: str) -> dict | None:
     """Decode the fields MeshWX carries from a raw METAR line.
 
@@ -132,34 +174,44 @@ def parse_metar(metar_text: str) -> dict | None:
 
     A group the line does not carry is None, never a made-up value: no
     wind group, no visibility, no altimeter, a missing dewpoint ("22/"), no
-    cloud or weather group (sky_code). A variable wind (VRB) has a speed and
+    cloud group and no weather that sets a code (sky_code). A variable wind (VRB) has a speed and
     no direction. wind_gust_mph is 0 without a gust. Visibility is statute
     miles with fractions: 1/2SM is 0.5, 1 1/2SM is 1.5, and M1/4SM (less
-    than a quarter) keeps its bound, 0.25.
+    than a quarter) keeps its bound, 0.25. Temperatures come from the tenths
+    in the remarks (T02330128) when the report has them.
+
+    sky_code is the weather when there is any, by _METAR_WX_ORDER, else the
+    greatest cloud cover; a sky hidden behind a vertical visibility (VV) is
+    overcast. Mist is sent only when the sky is otherwise clear or not given:
+    the visibility already shows it, while the cloud cover it would replace is
+    carried nowhere else. Fog in the vicinity (VCFG) is not at the station and
+    is left out; a thunderstorm in the vicinity counts. Dust, sand and squalls
+    set no code.
     """
     try:
         parts = metar_text.split()
     except AttributeError:
         return None
 
-    temp_f = None
-    dewpoint_f = None
+    temp_c = None
+    dewpoint_c = None
     wind_dir_deg = None
     wind_speed_mph = None
     wind_gust_mph = 0
     visibility_mi = None
-    sky_code = SKY_CLEAR
-    sky_seen = False
+    cloud = None
+    weather = set()
+    unidentified_precip = False
     pressure_inhg = None
     obs_utc_min = 0
 
-    # Stop at RMK — everything after is remarks, not weather data.
-    # Tokens like DSNT (distant) contain "SN" and cause false snow matches.
-    try:
+    # Everything after RMK is remarks, not current weather; only the tenths of
+    # the temperature are read from there.
+    tenths = None
+    if "RMK" in parts:
         rmk_idx = parts.index("RMK")
+        tenths = next(filter(None, map(_METAR_TENTHS_RE.match, parts[rmk_idx + 1:])), None)
         parts = parts[:rmk_idx]
-    except ValueError:
-        pass
 
     for i, p in enumerate(parts):
         m_time = re.match(r"^\d{2}(\d{2})(\d{2})Z$", p)
@@ -195,52 +247,45 @@ def parse_metar(metar_text: str) -> dict | None:
         # Temp/dewpoint: TT/DD, MTT/DD (M = negative), TT/ (dewpoint missing)
         m_td = re.match(r"^(M?\d{2})/(M?\d{2})?$", p)
         if m_td:
-            t_c = int(m_td.group(1).replace("M", "-"))
-            temp_f = round(t_c * 9 / 5 + 32)
+            temp_c = int(m_td.group(1).replace("M", "-"))
             if m_td.group(2):
-                dewpoint_f = round(int(m_td.group(2).replace("M", "-")) * 9 / 5 + 32)
+                dewpoint_c = int(m_td.group(2).replace("M", "-"))
             continue
         # Altimeter: AXXXX (inches of Hg * 100)
         m_alt = re.match(r"^A(\d{4})$", p)
         if m_alt:
             pressure_inhg = int(m_alt.group(1)) / 100
             continue
-        # Sky condition
-        for code, sky in [("CLR", SKY_CLEAR), ("SKC", SKY_CLEAR),
-                          ("FEW", SKY_FEW), ("SCT", SKY_SCATTERED),
-                          ("BKN", SKY_BROKEN), ("OVC", SKY_OVERCAST)]:
-            if p.startswith(code):
-                sky_seen = True
-                if sky > sky_code:  # pick worst conditions for summary
-                    sky_code = sky
-                break
-        # Present weather codes: standalone or combined (e.g. TS, RA, SN,
-        # -RA, +SN, TSRA, RASN).  Match as regex to avoid substring false
-        # positives (e.g. DSNT matching "SN").
-        if re.match(r"^[+-]?(?:VC)?(?:TS|SH|FZ|MI|PR|BC|DR|BL)*(?:RA|SN|DZ|GR|GS|PL|IC|SG|UP)+(?:RA|SN|DZ|GR|GS|PL|IC|SG|UP)*$", p):
-            sky_seen = True
-            if "TS" in p:
-                sky_code = SKY_THUNDERSTORM
-            elif "SN" in p and sky_code < SKY_SNOW:
-                sky_code = SKY_SNOW
-            elif "RA" in p and sky_code < SKY_RAIN:
-                sky_code = SKY_RAIN
-            elif "DZ" in p and sky_code < SKY_DRIZZLE:
-                sky_code = SKY_DRIZZLE
-        elif p in ("TS", "+TS", "-TS", "VCTS"):
-            sky_seen = True
-            sky_code = SKY_THUNDERSTORM
-        elif re.match(r"^[+-]?(?:VC)?(?:FG|BR|HZ|FU|SA|DU)$", p):
-            sky_seen = True
-            if "FG" in p and sky_code < SKY_FOG:
-                sky_code = SKY_FOG
-            elif "HZ" in p and sky_code < SKY_HAZE:
-                sky_code = SKY_HAZE
-            elif "FU" in p and sky_code < SKY_SMOKE:
-                sky_code = SKY_SMOKE
+        # Cloud cover: the greatest of the layers
+        layer = next((sky for code, sky in _METAR_CLOUDS if p.startswith(code)), None)
+        if layer is None and re.match(r"^VV(?:\d{3}|///)$", p):
+            layer = SKY_OVERCAST
+        if layer is not None:
+            cloud = layer if cloud is None else max(cloud, layer)
+            continue
+        # Present weather, alone or combined: -RA, +TSRA, FZFG, VCTS
+        m_wx = _METAR_WX_RE.match(p)
+        if m_wx:
+            vicinity, descriptors, phenomena = m_wx.groups()
+            if "TS" in descriptors:
+                weather.add(SKY_THUNDERSTORM)
+            for code in re.findall("..", phenomena):
+                if code == "UP":
+                    unidentified_precip = True
+                elif not (vicinity and code == "FG"):
+                    weather.add(_METAR_WX_SKY[code])
 
-    if temp_f is None:
+    if temp_c is None:
         return None
+    t_sign, t_tenths, d_sign, d_tenths = tenths.groups() if tenths else (None,) * 4
+    temp_f = _metar_temp_f(temp_c, t_sign, t_tenths)
+    dewpoint_f = None if dewpoint_c is None else _metar_temp_f(dewpoint_c, d_sign, d_tenths)
+
+    if unidentified_precip:
+        weather.add(SKY_SNOW if temp_f <= 32 else SKY_RAIN)
+    sky_code = next((code for code in _METAR_WX_ORDER if code in weather), None)
+    if sky_code is None or (sky_code == SKY_MIST and cloud not in (None, SKY_CLEAR)):
+        sky_code = cloud
     return {
         "temp_f": temp_f,
         "dewpoint_f": dewpoint_f,
@@ -248,7 +293,7 @@ def parse_metar(metar_text: str) -> dict | None:
         "wind_speed_mph": wind_speed_mph,
         "wind_gust_mph": wind_gust_mph,
         "visibility_mi": visibility_mi,
-        "sky_code": sky_code if sky_seen else None,
+        "sky_code": sky_code,
         "pressure_inhg": pressure_inhg,
         "obs_utc_min": obs_utc_min,
     }

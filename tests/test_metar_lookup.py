@@ -48,7 +48,7 @@ def test_a_station_with_a_digit_is_found():
     found = _store()._find_metar_raw("K11R")
     assert found is not None
     assert found[0].startswith("K11R ")
-    assert parse_metar(found[0])["temp_f"] == 63             # 17/03
+    assert parse_metar(found[0])["temp_f"] == 62             # 17/03, T01660029
 
 
 def test_a_wrapped_report_is_joined_up_to_its_terminator():
@@ -103,4 +103,4 @@ def test_brenham_is_served_by_its_own_airport():
     resolver.load()
     ob = services.observation_for(_store(), resolver.resolve("Brenham, TX"))
     assert ob is not None and ob.station == "K11R"
-    assert ob.temp_f == 63 and ob.wind_gust_mph == 20 and not ob.stale
+    assert ob.temp_f == 62 and ob.wind_gust_mph == 20 and not ob.stale
