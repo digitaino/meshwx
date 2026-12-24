@@ -254,9 +254,9 @@ export const WeatherStoredForecast = {
  * Asking again gets a reply built afresh (the bot keeps no cache), under a new group byte.
  *
  * `chunks` is keyed by the chunk index as a string (PORTING.md §3); absent indexes never arrived.
- * `wasCut` is spec §8 revision 7: any chunk said the product was longer than 8 packets and the
- * bot dropped the tail. Not the same claim as a hole in `orderedChunks` — a hole is a chunk the
- * air ate, and asking again may fill it.
+ * `wasCut` is spec §8 revision 7: any chunk said the product was longer than the reply can
+ * hold (8 packets of Text, 4 of Packed text) and the bot dropped the tail. Not the same claim as a
+ * hole in `orderedChunks` — a hole is a chunk the air ate, and asking again may fill it.
  *
  * A Packed text reply (spec §8.1) is held as the same assembly, its chunks already words. `table`,
  * `asker` and `ask` are what its chunks carried, null for a Text: they tell one reply from another
@@ -590,7 +590,7 @@ export const WeatherBotState = {
       areaSweeps: [],
       /**
        * The radar tiles this bot sent (spec §13, revision 11), **newest `taken` first**. Empty
-       * until somebody on the channel asks for one: there is no scheduled radar broadcast.
+       * until somebody on the channel asks for one, or the bot broadcasts one (spec §15).
        *
        * One entry per lattice square and picture, `(tile, taken)`, since revision 13: the
        * frames a loop is played from. `WeatherStateReducer.retainRadarTiles` is the only thing

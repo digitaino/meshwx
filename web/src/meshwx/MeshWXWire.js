@@ -312,8 +312,9 @@ export const MeshWXWire = Object.freeze({
   // A radar answer is one packet, always. Everything below is what makes that true: a fixed
   // lattice so two phones asking about the same storm ask for the same tile, two bits a cell,
   // and a quadtree that spends nothing on the dry half of the picture. When even that does not
-  // fit, the bot halves the grid rather than splitting the answer — there is no `>part` for
-  // radar, because half a radar picture is a picture of somewhere else.
+  // fit, the bot gives squares of cells their highest level until the 32 × 32 tile fits, rather
+  // than splitting the answer — there is no `>part` for radar, because half a radar picture is a
+  // picture of somewhere else. No bot sends the 16 × 16 grid; it is still decoded.
 
   /** Radar flags nibble, bit 0: the grid is 16 × 16, not 32 × 32 (spec §13). */
   radarCoarseBit: 0x01,
@@ -391,8 +392,8 @@ export const MeshWXMessageType = Object.freeze({
   areaSweep: 10,
   /**
    * Spec revision 11, §13: one tile of a radar picture, as a quadtree of 2-bit levels. The
-   * number revision 2 reserved "for a future structured product". Request only — nothing
-   * broadcasts radar on a schedule.
+   * number revision 2 reserved "for a future structured product". Sent in answer to `>radar`,
+   * and unasked by a bot whose operator added the radar job (spec §15).
    */
   radar: 11,
   /**

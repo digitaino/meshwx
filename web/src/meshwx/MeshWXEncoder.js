@@ -742,7 +742,7 @@ function senderBytes(senderPrefix) {
  * non-empty text that starts with `>`, and 40 bytes of it at most — because a request the bot
  * cannot parse is silence, and silence is what the datagram exists to fix.
  *
- * - `seq`: the **sender's** counter, repeated on a resend.
+ * - `seq`: the **sender's** counter, one more for every send, a resend included.
  * - `bot`: the bot asked; `MeshWXRequest.anyBot` asks them all.
  * - `senderPrefix`: the first six bytes of this phone's public key, as bytes or 12 hex chars.
  * - `timestamp`: Unix seconds on the sender's clock; a resend repeats it.
@@ -923,8 +923,8 @@ function packRadarCells(rows) {
  * means *unknown* and an echo there is a contradiction the receiver cannot see.
  *
  * Throws `oversize` when a fine tile does not fit the packet. The bot's answer to that is to
- * coarsen and encode again; nothing in the app ever encodes one at all, but the vectors are a
- * round trip and a test needs a squall line without waiting for one.
+ * merge squares of cells and encode again at 32 × 32; nothing in the app ever encodes one at all,
+ * but the vectors are a round trip and a test needs a squall line without waiting for one.
  */
 export function radar({
   seq,

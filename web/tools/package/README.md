@@ -77,7 +77,7 @@ Chrome's menu, **Cast, save and share → Install page as app** makes it a windo
 address of anything on the internet, and the page never asks for one: a laptop in airplane mode,
 for a week, runs all of it. The only radio in the story is the one on your desk.
 
-Getting this folder to somebody needs no network either. It is one 5.7 MB file: a USB stick, an SD
+Getting this folder to somebody needs no network either. It is one 5.8 MB file: a USB stick, an SD
 card, AirDrop, a share on the local network, or a download from a Pi on the mesh over plain
 `http://`. Downloading a file does not have to be secure; only the page that asks for Bluetooth
 does, and by then it is coming from `localhost` on the machine it runs on.

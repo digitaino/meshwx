@@ -271,9 +271,9 @@ export class WeatherService {
     this.pending = new Map()
     this.lastSendAt = null
     /**
-     * This phone's own request counter (spec §11): one more for every **new** channel request,
-     * repeated on its resend, and wrapping 255 to 0. Informational to the bot, which keys copies
-     * on the timestamp; it is how a listener on the channel could tell two requests apart.
+     * This phone's own request counter (spec §11): one more for every channel request sent,
+     * a resend included, and wrapping 255 to 0. Informational to the bot, which keys copies on
+     * the timestamp; the new number is what lets repeaters carry the resend.
      */
     this.nextRequestSeq = 0
     /**
@@ -917,9 +917,10 @@ export class WeatherService {
       }
       case 'radar': {
         // The tile, from any bot: the same square cut from the same mosaic is the same picture,
-        // and the bot refuses to send one twice inside five minutes in any case (spec §13,
-        // reason 4). Two places on one tile therefore share the slot, which is the whole point
-        // of the lattice — one answer for a town, not one per phone.
+        // and the bot refuses a new request for one it sent in the last five minutes (spec
+        // §13.4, reason 4; only a resend passes, once). Two places on one tile therefore share
+        // the slot, which is the whole point of the lattice — one answer for a town, not one per
+        // phone.
         const tile = MeshWXRadarTile.containing({
           latitude: request.latitude, longitude: request.longitude, zoom: request.zoom
         })
@@ -927,8 +928,9 @@ export class WeatherService {
       }
       // None for the last hour (revision 13): the slot says when the newest picture of the
       // square arrived, which says nothing about the older ones a loop asks for. The ask lists
-      // what this phone holds, and the bot leaves out whatever went on the air in the last five
-      // minutes, so asking twice costs the channel nothing it has just carried.
+      // what this phone holds, and the bot sends the pictures of the hour it does not list. With
+      // nothing listed, it leaves out what went on the air in the last five minutes, unless the
+      // request is a resend.
       case 'radarLoop': return []
       case 'parts': case 'forecastAt': return []
       default: return []

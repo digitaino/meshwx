@@ -64,8 +64,8 @@ export function WeatherRadarSection({ app, screen, onOpen }) {
     ? picture({ app, screen, picture: held, tile, onOpen })
     : h('p', { class: 'card__note' }, t('weather.radar.empty')),
   h('div', { class: 'ask-block' },
-    // Always one packet, whatever is held and whatever the width: a radar answer is one packet
-    // or a coarser packet, never two (spec §13). Said before the tap and not after it.
+    // Always one packet, whatever is held and whatever the width: a tile too detailed for
+    // one is simplified to fit, never split (spec §13). Said before the tap and not after it.
     isAskable(screen, request) ? h('p', { class: 'footnote' }, t('weather.areaMap.packetsOne')) : null,
     WeatherAskButton({
       app,

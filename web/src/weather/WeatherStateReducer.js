@@ -1300,9 +1300,8 @@ function storeAreaSweep(sweep, { state, receivedAt, source }) {
  * `taken` is another frame, older or newer — an older one is a frame of the square's loop, sent
  * because somebody asked for the last hour — and only the same `taken` arriving again replaces
  * what is held. Then revision 11's second rule stands: a **coarse** tile never replaces a fine
- * one of the same `taken`. The coarse tile is the same picture at half the detail, sent because
- * somebody's request could not fit the finer one in a packet, and taking it would throw away
- * detail this phone already has.
+ * one of the same `taken`. The coarse tile is the same picture at half the detail; bots do not
+ * send one, but taking it would throw away detail this phone already has.
  *
  * A frame is stored however old it is; `retainRadarTiles` is what decides whether it survives,
  * and `WeatherRadarPick` and `WeatherRadarLoop` whether it is drawn.

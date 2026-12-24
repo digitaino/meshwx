@@ -243,8 +243,8 @@ export function WeatherRadarScreen({ app, page }) {
             }),
             // The cost above the button: it is what this tap is about to spend on the shared
             // channel, and a reader who has already tapped does not need telling. Always one
-            // packet, at every width, held or not — a radar answer is one packet or a coarser
-            // packet, never two (spec §13).
+            // packet, at every width, held or not: a tile too detailed for one is simplified
+            // to fit, never split (spec §13).
             model.request != null && isAskable(status(model.request)) ? Line(t('weather.areaMap.packetsOne'), { key: 'cost' }) : null,
             model.request != null
               ? AskButton({

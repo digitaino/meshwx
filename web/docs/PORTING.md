@@ -125,6 +125,11 @@ A Packed text chunk (type 13, spec §8.1) decodes to a Text chunk's keys plus `t
 it (`WeatherTextAssembly`) is one. `text` is `null` when the client does not hold the code table;
 such a chunk is never stored. There is no encoder for the type: only a bot writes it.
 
+`asker` and `ask` are the request tag. `WeatherService` matches a Packed text to its request by the
+tag and reads its words only when the tag is 0, 0 (spec §19.3). It takes the tag from the datagram
+`sendChannelRequest` returns (`MeshWXPackedText.tagOfRequest`), so a transport that sends a Request
+with `readsPackedText` returns the bytes it sent, as `data`.
+
 ## 6. Strings
 
 All user-facing text comes from the iOS app's `Weather.strings`, converted to

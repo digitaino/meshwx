@@ -21,7 +21,7 @@ import { MeshWXRadarTile, MeshWXWire } from '../meshwx/index.js'
 export const WeatherRequest = Object.freeze({
   /** `>d` — the active-warning digest. */
   digest: Object.freeze({ kind: 'digest' }),
-  /** `>w` — every active warning in coverage (at most 6, newest first), then a digest. */
+  /** `>w` — the active warnings in coverage (at most 6, the most severe first), then a digest. */
   activeWarnings: Object.freeze({ kind: 'activeWarnings' }),
   /**
    * `>w SV.W.EWX.42` — one warning by identity (`event.office.etn`), or Not available. No
@@ -131,7 +131,8 @@ export const WeatherRequest = Object.freeze({
    * coordinate on the fixed lattice (`MeshWXRadarTile.containing`), which is what lets one
    * answer serve everybody in a town rather than one phone each.
    *
-   * Request only, and never on a timer: revision 11 ships with no scheduled radar at all.
+   * Never asked for on a timer. A bot whose operator added the radar job also broadcasts tiles
+   * unasked (spec §15).
    */
   radar({ latitude, longitude, zoom = 0 }) { return { kind: 'radar', latitude, longitude, zoom } },
   /**

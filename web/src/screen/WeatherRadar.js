@@ -289,7 +289,10 @@ export const WeatherRadarPicture = Object.freeze({
     return { stored, age, summary, isWiderThanAsked }
   },
 
-  /** The grid this picture was sent at: 16 when the bot halved the detail to fit a packet. */
+  /**
+   * The grid this picture was sent at: 32, or 16 for a coarse tile, which bots do not send and
+   * this client still decodes.
+   */
   isCoarse(picture) {
     return picture.stored.radar.coarse === true
   },

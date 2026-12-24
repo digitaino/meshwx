@@ -70,8 +70,8 @@ file, which is also what makes the download readable by the person who runs it.
 
 | | Zipped | Unfolded |
 |---|---|---|
-| Everything | 5.7 MB | 20.5 MB |
-| `--no-outlines` | 1.9 MB | 5.8 MB |
+| Everything | 5.8 MB | 20.6 MB |
+| `--no-outlines` | 2.0 MB | 5.9 MB |
 
 The outlines are `zones.geojson` and `counties.geojson`, 15 MB of zone and county polygons for the
 map. A missing bundle file is an empty table to the client, so without them the maps draw the
@@ -127,9 +127,11 @@ calling it "USA/Canada" would hide the failure the screen exists to show.
 
 A place page's Radar card (the screen spec's §18.1, `docs/MESHWX_UI.md` in the app repository) draws one
 radar tile: a 2° square of the earth as a 32 × 32 grid of cells, each the strongest echo in it,
-cut from the Weather Service mosaics the bot's dish already receives. One tile is one packet, it
-is only ever sent when somebody asks, and the tiles sit on a fixed lattice so a picture the radio
-next door asked for is this place's picture too.
+cut from the Weather Service mosaics the bot's dish already receives. One tile is one packet;
+in a tile too detailed for that, the bot gives some squares of cells their highest level. A tile is
+sent when somebody asks, and by a bot set to broadcast radar while there is precipitation near its
+home. The tiles sit on a fixed lattice so a picture the radio next door asked for is this place's
+picture too.
 
 Tapping the card opens the radar screen: the same cells on an interactive map, with this device's
 alerts over them as outlines so neither hides the other, a Light / Moderate / Heavy legend, and a
