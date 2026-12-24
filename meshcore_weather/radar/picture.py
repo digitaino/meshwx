@@ -9,6 +9,9 @@ the drawing.
   can be shipped.  The picture carries its own: the scale along the bottom,
   -30 dBZ at x = 36 and 2.38 px per dBZ.  The 256 palette entries are
   classified once against it and the image is mapped through the result.
+  Parts of the scale are flat blocks of one colour (red is 50 to 55 dBZ), and
+  a block is read at its middle: its first pixel works out just under the
+  label it is drawn at.
 - **Furniture.**  Roads, borders and labels sit in the same pixels of every
   picture, so a mask per product (`scripts/radar_calibrate.py`) removes them.
   It matters: the roads are drawn in the scale's own 58 dBZ red.
@@ -52,6 +55,8 @@ _SCALE_ROW_FROM_BOTTOM = 20
 _SCALE_X0, _SCALE_X1 = 24, 330
 _SCALE_MINUS30_X = 36.0
 _SCALE_PX_PER_DBZ = 2.38
+#: Pixels of one colour that make a wide block of the scale; red is 12 to 15.
+_SCALE_WIDE_PX = 8
 #: A palette colour further than this from every colour of the scale is not
 #: an echo.  RGB distance.
 _MAX_COLOUR_DISTANCE = 40.0
@@ -174,6 +179,39 @@ def _taken(grey: np.ndarray, name: str, received: datetime) -> "tuple[datetime, 
     return issue_time(name, received), False
 
 
+def _read_scale(palette: np.ndarray, row: np.ndarray) -> "list[tuple[np.ndarray, float]]":
+    """(colour, dBZ) of each pixel of the colour scale, from its row of palette indices.
+
+    Neighbouring pixels of one colour are a block and all get the dBZ of its
+    middle.  The red block starts at 49.4 or 49.8 by the formula, depending on
+    the picture, so its first pixel's own dBZ would put 50 to 55 under the 50
+    threshold.  In many pictures the pixel where a wide block starts is a blend
+    with the colour before it; it is part of the block when it is nearer to the
+    block's colour.
+    """
+    blocks: "list[tuple[int, int, np.ndarray]]" = []       # first pixel, one past the last, colour
+    start = _SCALE_X0
+    for x in range(_SCALE_X0 + 1, _SCALE_X1 + 1):
+        if x == _SCALE_X1 or (palette[row[x]] != palette[row[start]]).any():
+            blocks.append((start, x, palette[row[start]]))
+            start = x
+
+    def apart(a: np.ndarray, b: np.ndarray) -> float:
+        return float(np.sqrt(((a.astype(np.float32) - b) ** 2).sum()))
+
+    scale = []
+    for i, (x0, x1, colour) in enumerate(blocks):
+        if int(colour.sum()) < 60:
+            continue
+        if x1 - x0 == 1 and 0 < i < len(blocks) - 1:
+            next0, next1, after = blocks[i + 1]
+            if next1 - next0 >= _SCALE_WIDE_PX and apart(colour, after) < apart(colour, blocks[i - 1][2]):
+                x0, x1 = next0, next1
+        dbz = -30.0 + ((x0 + x1 - 1) / 2 - _SCALE_MINUS30_X) / _SCALE_PX_PER_DBZ
+        scale.extend([(colour, dbz)] * (blocks[i][1] - blocks[i][0]))
+    return scale
+
+
 def _palette_levels(palette: np.ndarray, scale: "list[tuple[np.ndarray, float]]") -> np.ndarray:
     """Level of each palette entry: -1 cannot tell, 0 dry, 1 to 3."""
     colours = np.stack([c for c, _ in scale]).astype(np.float32)
@@ -234,12 +272,7 @@ def read_picture(path: "str | Path", product: str) -> "RadarPicture | None":
         palette = np.vstack([palette, np.zeros((256 - len(palette), 3), dtype=np.uint8)])
     height = index.shape[0]
 
-    scale = []
-    row = height - _SCALE_ROW_FROM_BOTTOM
-    for x in range(_SCALE_X0, _SCALE_X1):
-        colour = palette[index[row, x]]
-        if int(colour.sum()) >= 60:
-            scale.append((colour, -30.0 + (x - _SCALE_MINUS30_X) / _SCALE_PX_PER_DBZ))
+    scale = _read_scale(palette, index[height - _SCALE_ROW_FROM_BOTTOM])
     if len(scale) < 200:
         logger.warning("radar: %s has no colour scale where one is expected", path.name)
         return None

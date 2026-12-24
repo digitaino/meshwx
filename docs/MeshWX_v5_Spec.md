@@ -946,9 +946,10 @@ phone can use.
   they are narrower than they are tall everywhere but the equator.
 - A cell holds a **level**, 2 bits: 0 none, 1 light (20 dBZ and up), 2 moderate (35 and up), 3
   heavy (50 and up); the thresholds are `protocol.json` `v5.radar.levels_dbz`. A cell's level is
-  the **strongest** level present in at least two of its pixels (one, in a cell of fewer than 12
-  pixels), never the average: a thunderstorm core is smaller than a cell, and averaging it away is
-  the one thing this message must not do. A tile therefore reads a little wetter than the picture
+  the **strongest** level present in at least two of its visible pixels, those not hidden by the
+  roads, labels and polygons drawn on the picture (one, in a cell with fewer than 12 of them), never
+  the average: a thunderstorm core is smaller than a cell, and averaging it away is the one thing
+  this message must not do. A tile therefore reads a little wetter than the picture
   it came from. A light cell with no wet neighbour is dropped as clutter.
 
 ### 13.2 The packet

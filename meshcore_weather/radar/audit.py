@@ -27,6 +27,14 @@ def path() -> Path:
     return Path(settings.data_dir) / "radar_audit.jsonl"
 
 
+def _on_disk(picture) -> "int | None":
+    """When the picture's file was written here, or None when it is gone."""
+    try:
+        return int(picture.path.stat().st_mtime)
+    except OSError:
+        return None
+
+
 def record(*, request: str, sender: str, tile, picture, frame, packet: bytes,
            now: "float | None" = None, file: "Path | None" = None) -> None:
     """Append one served tile. Never raises."""
@@ -45,7 +53,10 @@ def record(*, request: str, sender: str, tile, picture, frame, packet: bytes,
             "file": picture.path.name,
             "taken_min": int(picture.taken.timestamp() // 60),
             "taken_is_printed": picture.taken_is_printed,
+            # `received` is the stamp in the file name; `on_disk` is when the
+            # file reached this machine, which can be minutes later.
             "received": int(picture.received.timestamp()),
+            "on_disk": _on_disk(picture),
             "coarse": bool(packet[3] & 0x1), "partial": bool(packet[3] & 0x2),
             "wet": tile.wet, "bytes": len(packet), "hex": packet.hex(),
         }

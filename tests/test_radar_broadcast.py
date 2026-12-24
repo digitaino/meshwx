@@ -104,8 +104,8 @@ def test_what_the_tile_shows_in_words():
     assert area.in_words(area.judge(tile, *DALLAS, 60, 1), 60, 1) == \
         "heavy precipitation within 60 km of home; light over home"
     heavy = area.judge(tile, *DALLAS, 60, 3)
-    assert heavy["cells"] == 3 and area.in_words(heavy, 60, 3) == \
-        "heavy precipitation within 60 km of home, nearest 42 km S"
+    assert heavy["cells"] == 20 and area.in_words(heavy, 60, 3) == \
+        "heavy precipitation within 60 km of home, nearest 35 km S"
     tile, _, _ = radar.tile_at(*area.area_tile(*LUBBOCK, 30), now=NOW)
     assert area.judge(tile, *LUBBOCK, 30, 1)["cells"] == 0
 

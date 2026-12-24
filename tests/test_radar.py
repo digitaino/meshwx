@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -22,7 +23,7 @@ import pytest
 from meshcore_weather.protocol import v5
 from meshcore_weather.protocol import v5_builders as b
 from meshcore_weather.radar import RadarSource, cut_tile, describe, load_frames, read_picture
-from meshcore_weather.radar.picture import issue_time, received_time
+from meshcore_weather.radar.picture import _palette_levels, _read_scale, issue_time, received_time
 from meshcore_weather.radar.service import RadarService
 from meshcore_weather.radar.tiles import candidates, coarse_bounds, tile_span
 
@@ -206,6 +207,50 @@ def test_the_southern_plains_picture():
     assert int((picture.levels == 3).sum()) > 50
 
 
+@pytest.mark.parametrize("path", sorted([*FIXTURES.rglob("*.GIF"), *LOOP_ROOT.rglob("*.GIF")]),
+                         ids=lambda p: p.name[-32:-4])
+def test_each_block_of_the_scale_is_the_level_of_its_label(path):
+    """The red block is 50 to 55 dBZ, but its first pixel is 49.4 or 49.8 by
+    the formula, and read from there every pixel of it was moderate."""
+    import numpy as np
+    from PIL import Image
+
+    with Image.open(path) as im:
+        index, palette = np.asarray(im), np.array(im.getpalette(), dtype=np.uint8).reshape(-1, 3)
+    row = index[index.shape[0] - 20]
+    levels = _palette_levels(palette, _read_scale(palette, row))
+
+    def at(dbz):
+        return int(levels[row[round(36 + (dbz + 30) * 2.38)]])
+
+    assert [at(d) for d in (10, 17, 23, 32, 38, 47)] == [0, 0, 1, 1, 2, 2]
+    assert [at(d) for d in (51, 52.5, 54, 57, 62)] == [3] * 5
+    assert int(levels[row[225]]) == 3                           # where the block starts, blended or not
+
+
+@pytest.mark.parametrize("edge, level", [((254, 47, 0), 3), ((252, 0, 0), 3), ((253, 136, 0), 2)])
+def test_the_pixel_a_scale_block_starts_with_belongs_to_the_nearer_colour(edge, level):
+    """In many pictures the pixel at 49.4 dBZ is mostly red with some of the
+    orange before it, and the same blend rims every heavy core on the map."""
+    import numpy as np
+    palette = np.array([(251, 151, 0), edge, (249, 0, 0)], dtype=np.uint8)
+    row = np.zeros(400, dtype=np.uint8)
+    row[225], row[226:240] = 1, 2
+    assert list(_palette_levels(palette, _read_scale(palette, row)))[1:] == [level, 3]
+
+
+def test_a_scale_block_is_read_at_its_middle():
+    import numpy as np
+    palette = np.array([[0, 0, 0], [250, 0, 0], [253, 136, 0]], dtype=np.uint8)
+    row = np.zeros(400, dtype=np.uint8)
+    row[223], row[225:238], row[250] = 2, 1, 1
+    scale = _read_scale(palette, row)
+    assert len(scale) == 15                                     # black is not part of the scale
+    assert scale[0][1] == pytest.approx(-30 + (223 - 36) / 2.38)            # one pixel: its own dBZ
+    assert {round(d, 2) for _, d in scale[1:14]} == {round(-30 + (231 - 36) / 2.38, 2)}
+    assert scale[14][1] == pytest.approx(-30 + (250 - 36) / 2.38)           # the same colour, not the same block
+
+
 def test_puerto_rico_prints_its_time_elsewhere_and_it_is_still_read():
     picture = read_picture(ALLPR, "RADALLPR")
     assert picture is not None and picture.frame_ok and picture.taken_is_printed
@@ -274,7 +319,11 @@ def test_dallas_under_the_squall_line():
     vector = next(v for v in json.loads(
         (Path(__file__).parent.parent / "docs" / "meshwx_v5_vectors.json").read_text())
         if v["name"] == "radar_tile")
-    assert ["".join(map(str, r)) for r in tile.rows] == vector["decoded"]["rows"]
+    # The vector is a packet that was sent with the scale's red block read as
+    # moderate: the same cells are wet, and those of 50 to 55 dBZ are 2 in it.
+    pairs = Counter((int(sent), cut) for old, new in zip(vector["decoded"]["rows"], tile.rows)
+                    for sent, cut in zip(old, new))
+    assert pairs == {(0, 0): 644, (1, 1): 269, (2, 2): 75, (3, 3): 6, (2, 3): 30}
     facts = describe(tile, 32.78, -96.80)
     assert facts["here"] == 1
     assert facts["heavy"][0] == 3 and 30 < facts["heavy"][1] < 60 and facts["heavy"][2] == "S"
@@ -416,7 +465,7 @@ def _responder(monkeypatch, root=FIXTURES, now=NOW):
 async def test_a_radar_request_is_one_packet(monkeypatch):
     responder, sent = _responder(monkeypatch)
     outcome = await responder.handle_request(">radar 32.780,-96.800", "aa")
-    assert outcome == "1 packet(s), 131 B"
+    assert outcome == "1 packet(s), 132 B"
     out = v5.decode(sent[0])
     assert out["name"] == "radar" and (out["south"], out["west"], out["zoom"]) == (32, -98, 0)
     assert out["taken_min"] == TAKEN_MIN and out["source"] == v5.SOURCE_GOES and out["product"] == 1
@@ -435,8 +484,30 @@ async def test_every_tile_sent_leaves_an_audit_line(monkeypatch, tmp_path):
     assert (line["south"], line["west"], line["zoom"], line["product"]) == (32, -98, 0, "RADSTHPL")
     assert line["file"] == STHPL.name and line["taken_min"] == TAKEN_MIN and line["taken_is_printed"]
     assert line["sender"] == "aabbccddeeff" and line["request"] == ">radar 32.780,-96.800"
-    assert bytes.fromhex(line["hex"])[1:] == sent[0][1:] and line["bytes"] == 131
+    assert bytes.fromhex(line["hex"])[1:] == sent[0][1:] and line["bytes"] == 132
+    assert line["received"] == int(received_time(STHPL.name).timestamp())
+    assert line["on_disk"] == int(STHPL.stat().st_mtime)
     assert not responder._radar_cut
+
+
+def test_the_audit_tells_the_older_scale_from_a_mismatch():
+    """The vector is a tile whose 50 to 55 dBZ cells went out as moderate."""
+    import importlib.util
+    root = Path(__file__).parent.parent
+    spec = importlib.util.spec_from_file_location("radar_audit", root / "scripts" / "radar_audit.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    vector = next(v for v in json.loads((root / "docs" / "meshwx_v5_vectors.json").read_text())
+                  if v["name"] == "radar_tile")
+    picture, frame = read_picture(STHPL, "RADSTHPL"), FRAMES["RADSTHPL"]
+    tile = cut_tile(picture, frame, 32, -98, 0)
+    old = {"hex": vector["hex"]}
+    assert script.reproduced(old, tile) == "older scale"
+    assert script.reproduced({**old, "on_disk": None}, tile) is False       # this bot should have sent heavy
+    assert script.reproduced({"hex": b.radar_message(1, BOT, tile, picture, frame).hex()}, tile) is True
+    wet = next(row for row in tile.rows if 1 in row)
+    wet[wet.index(1)] = 0
+    assert script.reproduced(old, tile) is False                            # another cell differs too
 
 
 def test_the_audit_log_is_cut_and_never_raises(tmp_path):
@@ -450,6 +521,10 @@ def test_the_audit_log_is_cut_and_never_raises(tmp_path):
     audit.record(request=">radar", sender="s", tile=tile, picture=picture, frame=frame,
                  packet=packet, file=target)
     assert target.with_suffix(".jsonl.1").exists() and len(target.read_text().splitlines()) == 1
+    picture.path = tmp_path / "gone.GIF"                                   # aged off the disk meanwhile
+    audit.record(request=">radar", sender="s", tile=tile, picture=picture, frame=frame,
+                 packet=packet, file=target)
+    assert json.loads(target.read_text().splitlines()[1])["on_disk"] is None
     audit.record(request=">radar", sender="s", tile=None, picture=None, frame=None,
                  packet=b"", file=target)                                   # logged, not raised
 

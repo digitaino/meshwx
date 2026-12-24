@@ -366,6 +366,24 @@ def find_picture(corpus: Path, rec: dict, cache: dict):
     return None
 
 
+def reproduced(rec: dict, tile) -> "bool | str | None":
+    """Whether this code cuts the tile that was sent; None when the record cannot say.
+
+    "older scale": the tile is from a bot that read the scale's 50 to 55 dBZ
+    red as moderate, and that is the only difference.  Its records have no
+    `on_disk` field.  The same difference in a record with the field is a
+    mismatch like any other.
+    """
+    if not rec.get("hex"):
+        return (rec["wet"] == tile.wet) if not rec.get("coarse") else None
+    sent = v5.decode(bytes.fromhex(rec["hex"]))
+    rows = v5.radar_coarsen(tile.rows) if sent["coarse"] else tile.rows
+    pairs = {(int(a), b) for old, new in zip(sent["rows"], rows) for a, b in zip(old, new) if int(a) != b}
+    if pairs == {(2, 3)} and "on_disk" not in rec:
+        return "older scale"
+    return not pairs
+
+
 def wettest_tiles(picture, frame, zoom: int, count: int):
     span = tile_span(zoom)
     found = []
@@ -407,12 +425,7 @@ def evaluate(root: Path, hours: int, sample: int) -> Path:
             results.append(entry)
             continue
         entry.update(score_tile(picture, frame, tile))
-        if rec.get("hex"):
-            sent = v5.decode(bytes.fromhex(rec["hex"]))
-            rows = v5.radar_coarsen(tile.rows) if sent["coarse"] else tile.rows
-            entry["reproduced"] = sent["rows"] == ["".join(map(str, r)) for r in rows]
-        else:
-            entry["reproduced"] = (rec["wet"] == tile.wet) if not rec.get("coarse") else None
+        entry["reproduced"] = reproduced(rec, tile)
         entry["tile"] = [tile.south, tile.west, tile.zoom]
         entry["product"] = rec["product"]
         entry["taken"] = picture.taken.isoformat(timespec="minutes")
