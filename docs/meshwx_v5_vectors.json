@@ -1363,5 +1363,218 @@
       "text": ">radar 30.270,-97.740 loop 2353 2338"
     },
     "note": "app -> bot: the last hour of the zoom 0 tile for Austin, leaving out the pictures taken at 23:53 and 23:38 UTC, which this app already holds (newest first)"
+  },
+  {
+    "name": "request_reads_packed_text",
+    "hex": "077a4c910102030405062871b06a3e61666420455758",
+    "decoded": {
+      "seq": 7,
+      "bot": 19578,
+      "type": 9,
+      "name": "request",
+      "flags": 1,
+      "sender": "010203040506",
+      "ts": 1789948200,
+      "text": ">afd EWX"
+    },
+    "note": "app -> bot: type byte 0x91, flags bit 0 = this app reads Packed text. The tag of its answer is asker 513 (0x0201, key bytes 01 02 read little-endian) and ask 40 (the low byte of ts)"
+  },
+  {
+    "name": "packed_text_afd_cut_chunk0",
+    "hex": "327a4cd501320004010102282c8a888ad88522d9e1a966ab6b37931c59bc9f75e46f1d05f4e3579f75f0797cf33f6c8bc7bdc2df59720b520aba5079cfe377903162ee57caced785aeeed5f5e75705bbf6d5f61933db519c6345cb882e9ae8ef16cda244d4538dfcae7f95e67c4e6a840a521fb7f9d054f526f95bbc82a4a6db09192505e1eab766d94c8775c1678b9a7212097b165b09f0f2e7e9e7",
+    "decoded": {
+      "seq": 50,
+      "bot": 19578,
+      "type": 13,
+      "name": "packed_text",
+      "flags": 5,
+      "subject": 1,
+      "group": 50,
+      "idx": 0,
+      "total": 4,
+      "table": 1,
+      "asker": 513,
+      "ask": 40,
+      "text": "Key Messages: - A cold front moves through this evening with a line of showers and thunderstorms. A few storms could be strong to severe, with damaging winds and large hail the main threats. - Much cooler and drier air arrives behind the front for the weekend, with elevated fire weather conditions possible on Saturday. - Rain chances return early next week. && .SHORT TERM... (This afternoon through Friday) An upper level trough will continue to move east across the Southern Plains today while a surface low deepens over the Panhandle. South winds of 10 to 15 mph with gusts up to 25 mph will bring dewpoints in the upper 60s as far north as Waco by mid afternoon. Highs will climb",
+      "cut": true,
+      "source": 1
+    },
+    "note": "type byte 0xD5: packed text, flags 0x5 = cut (bit 0) + source 1 GOES. The answer to request_reads_packed_text; group 50, reassemble by (bot, group) in idx order and join the texts with nothing between them. Each chunk decodes alone"
+  },
+  {
+    "name": "packed_text_afd_cut_chunk1",
+    "hex": "337a4cd501320104010102287b5f0041871211f9acba7e26beed9e2ec87dd982bc0eadc360de27c7ae3bda35764e7c8bfa25311856bb523e429acca2beacd0b320d49bd8259881892f7b9bf9545fc06377e3da38c493d546da3842bcf12e118b419006b59e7fa2caedaa792565716dec99d912fbc87b985ddb9aaab427494a2710fae5f15ed2f61eadb4bd9ce8e17cb13e44c74c8dddf4924090adf8bf",
+    "decoded": {
+      "seq": 51,
+      "bot": 19578,
+      "type": 13,
+      "name": "packed_text",
+      "flags": 5,
+      "subject": 1,
+      "group": 50,
+      "idx": 1,
+      "total": 4,
+      "table": 1,
+      "asker": 513,
+      "ask": 40,
+      "text": " into the mid to upper 80s, a few degrees above normal for this time of year. The latest high resolution guidance is in good agreement on the timing of the front, which should reach the Hill Country around 6 PM, the Interstate 35 corridor by 9 PM and the Coastal Plains after midnight. Moderate instability and strong deep layer shear will support a few supercells ahead of the front before storms merge into a line. The tornado threat is low but not zero. Rainfall amounts of one half to one inch are expected, with isolated totals near 2 inches where storms train over the s",
+      "cut": true,
+      "source": 1
+    },
+    "note": "type byte 0xD5: packed text, flags 0x5 = cut (bit 0) + source 1 GOES. The answer to request_reads_packed_text; group 50, reassemble by (bot, group) in idx order and join the texts with nothing between them. Each chunk decodes alone"
+  },
+  {
+    "name": "packed_text_afd_cut_chunk2",
+    "hex": "347a4cd5013202040101022869044d5e2064a6621cffa0e36b35c094c4615aed48f909f1d96e532ce6ac91837fdd7b73e36a2c199ad367b1167bbb57ded6693365ae7d6f8cc41490c5176f29b584ebdba1678f95bbc8a64766a253ea5eb3b5e1a3d46539fbc3be06b97ce251ea10385ea0f5d236c17178828cb28c1bf7dda4d6dc5c5dfaf7cfc95754d243a9aba6f38b46cd6cd95de469feef4f98833f",
+    "decoded": {
+      "seq": 52,
+      "bot": 19578,
+      "type": 13,
+      "name": "packed_text",
+      "flags": 5,
+      "subject": 1,
+      "group": 50,
+      "idx": 2,
+      "total": 4,
+      "table": 1,
+      "asker": 513,
+      "ask": 40,
+      "text": "ame area. Low temperatures Friday morning will range from the lower 50s in the Hill Country to the mid 60s near the coast. .LONG TERM... (Friday night through Wednesday) High pressure builds in from the north on Saturday. Relative humidity will fall to between 15 and 25 percent in the afternoon, and with north winds of 15 to 20 mph across the western counties, elevated fire weather conditions are possible. Sunday looks quiet, with sunny skies and highs in the lower 70s. Moisture returns on Monday as the surface high shifts east and winds become southeast. The next upper level disturbance approaches from the west late Monday into Tuesday. Models ",
+      "cut": true,
+      "source": 1
+    },
+    "note": "type byte 0xD5: packed text, flags 0x5 = cut (bit 0) + source 1 GOES. The answer to request_reads_packed_text; group 50, reassemble by (bot, group) in idx order and join the texts with nothing between them. Each chunk decodes alone"
+  },
+  {
+    "name": "packed_text_afd_cut_chunk3",
+    "hex": "357a4cd50132030401010228f37011ebee5c1ddc6af7a8590ba348c8dcf8e8b6877380a81029001be56d7b12a31de55b22e87ae062378811d3748f8be02e9a5269d5c498a40562c5a0d4ba2d119fef251cfdb6ab73fd556c7a75ebc2d176282fa937cb54d5e572afb3dd7925be911c0da6c97193874241f804746193a304d74eda47461d3abe69a0aca4c41e555e42b68c76b5227f",
+    "decoded": {
+      "seq": 53,
+      "bot": 19578,
+      "type": 13,
+      "name": "packed_text",
+      "flags": 5,
+      "subject": 1,
+      "group": 50,
+      "idx": 3,
+      "total": 4,
+      "table": 1,
+      "asker": 513,
+      "ask": 40,
+      "text": "differ on the strength of this system, and confidence in rain amounts is low at this time. Have kept rain chances in the 30 to 40 percent range for now. Temperatures stay near normal through the middle of next week. && .AVIATION... (18Z TAF Issuance) MVFR ceilings will lift to VFR by 19Z at all sites. South winds become gusty this afternoon. A line of storms reaches the San Antonio terminals near 02Z and Austin near 03Z, with brief IFR conditions and wind gusts to 40 knots.",
+      "cut": true,
+      "source": 1
+    },
+    "note": "type byte 0xD5: packed text, flags 0x5 = cut (bit 0) + source 1 GOES. The answer to request_reads_packed_text; group 50, reassemble by (bot, group) in idx order and join the texts with nothing between them. Each chunk decodes alone"
+  },
+  {
+    "name": "packed_text_metar",
+    "hex": "3c7a4cd8053c000101010264a4f4d06766bfc1276ac1d226499919fee6812243",
+    "decoded": {
+      "seq": 60,
+      "bot": 19578,
+      "type": 13,
+      "name": "packed_text",
+      "flags": 8,
+      "subject": 5,
+      "group": 60,
+      "idx": 0,
+      "total": 1,
+      "table": 1,
+      "asker": 513,
+      "ask": 100,
+      "text": "METAR KAUS 150053Z 17008KT 10SM FEW250 20/21 A2992 RMK AO2 SLP125",
+      "cut": false,
+      "source": 2
+    },
+    "note": "one chunk; the last byte is filled up with 1 bits, the start of PAD's code"
+  },
+  {
+    "name": "packed_text_no_padding",
+    "hex": "3d7a4cd8053d0001010102a0a4f4d06766bfc1276ac1d22649a04cff73409121",
+    "decoded": {
+      "seq": 61,
+      "bot": 19578,
+      "type": 13,
+      "name": "packed_text",
+      "flags": 8,
+      "subject": 5,
+      "group": 61,
+      "idx": 0,
+      "total": 1,
+      "table": 1,
+      "asker": 513,
+      "ask": 160,
+      "text": "METAR KAUS 150053Z 17008KT 10SM FEW250 26/21 A2992 RMK AO2 SLP125",
+      "cut": false,
+      "source": 2
+    },
+    "note": "the last code ends with the last byte: no padding at all, and the bits run out between two codes"
+  },
+  {
+    "name": "packed_text_seven_padding_bits",
+    "hex": "3e7a4cd8053e0001010102dca4f4d06766bfc1276ac1d226499919fee6812242b07f",
+    "decoded": {
+      "seq": 62,
+      "bot": 19578,
+      "type": 13,
+      "name": "packed_text",
+      "flags": 8,
+      "subject": 5,
+      "group": 62,
+      "idx": 0,
+      "total": 1,
+      "table": 1,
+      "asker": 513,
+      "ask": 220,
+      "text": "METAR KAUS 150053Z 17008KT 10SM FEW250 20/21 A2992 RMK AO2 SLP125 $",
+      "cut": false,
+      "source": 2
+    },
+    "note": "the last byte holds one bit of the last code and seven padding bits, the most there can be"
+  },
+  {
+    "name": "packed_text_pad_code",
+    "hex": "407a4cd008400001010000002f12e429ea2dc83a915fffffff00",
+    "decoded": {
+      "seq": 64,
+      "bot": 19578,
+      "type": 13,
+      "name": "packed_text",
+      "flags": 0,
+      "subject": 8,
+      "group": 64,
+      "idx": 0,
+      "total": 1,
+      "table": 1,
+      "asker": 0,
+      "ask": 0,
+      "text": "Nothing after this. ",
+      "cut": false,
+      "source": 0
+    },
+    "note": "decode only: a bot's padding is never a whole byte. Here the whole code of PAD follows the text, and a byte after it that must not be read"
+  },
+  {
+    "name": "packed_text_escape",
+    "hex": "3f7a4cdc043f000101000000cec260ad9ee63b8b98e80e63a60a15e6655130f90812148c7f98ec2e63ac19f2de63b1398eab3941e63b2b98ebb10f6e0bf31d85cc75814f",
+    "decoded": {
+      "seq": 63,
+      "bot": 19578,
+      "type": 13,
+      "name": "packed_text",
+      "flags": 12,
+      "subject": 4,
+      "group": 63,
+      "idx": 0,
+      "total": 1,
+      "table": 1,
+      "asker": 0,
+      "ask": 0,
+      "text": "Rain in HI: \u2018Ewa Gentry rain 72\u00b0F; L\u012bhu\u02bbe lgt rain 70\u00b0F",
+      "cut": false,
+      "source": 3
+    },
+    "note": "characters the table has no token for, as ESCAPE + 8 bits for each of their UTF-8 bytes (3 for the first mark, 2 for the others). The tag is 0, 0: no Request is behind this answer"
   }
 ]

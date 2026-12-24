@@ -26,6 +26,7 @@ from fastapi.responses import JSONResponse
 from meshcore_weather.bridge import RING, datagram_feed
 from meshcore_weather.config import settings
 from meshcore_weather.portal.sse import sse_response
+from meshcore_weather.protocol import v5
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +126,11 @@ async def bridge_request(request: Request) -> JSONResponse:
     Always 200 with an outcome — `sent`, `rate_limited`, `budget_spent` or
     `already_resent` — so a client can synthesise the radio's delivery
     confirmation on `sent` rather than read HTTP status codes.
+
+    `"packed": true` is the Request datagram's "reads Packed text" flag (spec
+    11): a narrative answer then comes as Packed text. With `"sender"` (12 hex
+    digits of a public key) and `"ts"` (Unix seconds) it carries the tag that
+    Request would get, without them the tag 0, 0.
     """
     client = _authorise(request)
     responder = _responder(request)
@@ -140,9 +146,17 @@ async def bridge_request(request: Request) -> JSONResponse:
         raise HTTPException(400, "text must be a '>' request, e.g. '>o KAUS'")
     if len(text) > MAX_REQUEST_CHARS:
         raise HTTPException(400, f"text is longer than {MAX_REQUEST_CHARS} characters")
+    packed = None
+    if body.get("packed") is True:
+        packed = v5.RequestTag()
+        if body.get("sender") is not None or body.get("ts") is not None:
+            try:
+                packed = v5.request_tag(str(body.get("sender")), int(body.get("ts")))
+            except (TypeError, ValueError):
+                raise HTTPException(400, "sender must be 12 hex digits and ts Unix seconds")
 
     sender_key = f"bridge:{client}"
-    outcome = await responder.handle_request(text, sender_key)
+    outcome = await responder.handle_request(text, sender_key, packed=packed)
     logger.info("Bridge: %s requested %r -> %s", client, text[:40], outcome)
 
     if outcome == "rate limited":

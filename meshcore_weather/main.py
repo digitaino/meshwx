@@ -731,25 +731,30 @@ class WeatherBot:
         # Copies are recognised on the same record a DM copy is, so a phone
         # that falls back to a DM does not get the answer twice.
         async with self._dm_requests.lock(prefix):
-            dreq, how = self._dm_requests.match(prefix, request.ts, text, now)
+            dreq, how = self._dm_requests.match(prefix, request.ts, text, now, packed=request.reads_packed)
             action = self._copy_action(dreq, now, "channel_data") if how else None
+            if action == "answer":
+                dreq.packed = request.reads_packed      # the form this copy is about to get
+        # What a narrative answer is packed for, or None for plain Text. This
+        # copy's own: a copy under a new timestamp is waiting for that one.
+        packed = request.tag if request.reads_packed else None
         if how:
             await self._handle_dm_copy(dreq, how, action, prefix, sender_name, text,
                                        request.ts, now, transport="channel_data",
                                        answer=lambda d: self._answer_channel_request(
-                                           d, prefix, sender_name, text, hops))
+                                           d, prefix, sender_name, text, hops, packed))
             return
         dreq.ev = traffic_log.record("data_request", sender=sender_name, key=prefix,
                                      text=text[:40], transport="channel_data", hops=hops)
-        await self._answer_channel_request(dreq, prefix, sender_name, text, hops)
+        await self._answer_channel_request(dreq, prefix, sender_name, text, hops, packed)
 
     async def _answer_channel_request(self, dreq, prefix: str, sender_name: str, text: str,
-                                      hops: int | None) -> None:
+                                      hops: int | None, packed=None) -> None:
         """Answer one Request datagram. A request that ends in an error is
         left unanswered, so its next copy is answered again (as a DM is)."""
         try:
             await self._handle_app_request(text, sender_name, prefix, "channel_data", hops,
-                                           req=dreq.ev, dreq=dreq)
+                                           req=dreq.ev, dreq=dreq, packed=packed)
         except Exception:
             if dreq.state == "building" or (dreq.state == "app" and dreq.app_done_at is None):
                 dreq.state = "limited"
@@ -1020,9 +1025,12 @@ class WeatherBot:
         self._dm_blocked.discard(contact_name)
 
     async def _handle_app_request(self, text: str, sender_name: str, sender_key: str, transport: str,
-                                  hops: int | None, req: dict | None = None, dreq=None) -> None:
+                                  hops: int | None, req: dict | None = None, dreq=None,
+                                  packed=None) -> None:
         """A `>` request from an app (docs/MeshWX_v5_Spec.md §14). `dreq`: the
-        DM request it arrived as, so its copies know when the answer went out."""
+        DM request it arrived as, so its copies know when the answer went out.
+        `packed`: the tag of a Request datagram whose app reads Packed text; a
+        request by DM or as channel text never has one."""
         if req is None:
             req = traffic_log.record("data_request", sender=sender_name, key=sender_key if transport == "dm" else None,
                                      text=text[:40], transport=transport, hops=hops)
@@ -1046,7 +1054,7 @@ class WeatherBot:
         again = dreq is not None and dreq.resent and not dreq.window_skipped
         outcome = await self._broadcaster.handle_request(
             text, sender_key, ev=rev, not_before=not_before, again=again,
-            earlier=dreq.answer_ev if dreq is not None else None)
+            earlier=dreq.answer_ev if dreq is not None else None, packed=packed)
         logger.info("App request from %s: %s -> %s", sender_name, text[:40], outcome)
         # "already resent": a `>part` whose every packet went out again in the
         # last 30 seconds (spec 14.5). Nothing was sent, so the row is the

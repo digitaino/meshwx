@@ -4,6 +4,8 @@
     python3 scripts/v5_vectors.py            # writes both files
     python3 scripts/v5_vectors.py --index    # only client_data/index.json
     python3 scripts/v5_vectors.py --vectors  # only docs/meshwx_v5_vectors.json
+    python3 scripts/v5_vectors.py --append   # add the vectors the file lacks,
+                                             # every byte before them as it was
 
 ``index.json`` is the append-only table the wire indexes into: office byte,
 station u16 and state byte (spec 16).  It is derived, never hand-edited.
@@ -792,7 +794,134 @@ def build_vectors(index: dict) -> list:
         "pictures taken at 23:53 and 23:38 UTC, which this app already holds (newest first)",
     )
 
+    # 12. Packed text.
+    return vectors + packed_vectors()
+
+
+# A made-up discussion, longer than four packed chunks hold.
+DISCUSSION = (
+    "Key Messages: - A cold front moves through this evening with a line of showers and "
+    "thunderstorms. A few storms could be strong to severe, with damaging winds and large hail "
+    "the main threats. - Much cooler and drier air arrives behind the front for the weekend, with "
+    "elevated fire weather conditions possible on Saturday. - Rain chances return early next week. "
+    "&& .SHORT TERM... (This afternoon through Friday) An upper level trough will continue to move "
+    "east across the Southern Plains today while a surface low deepens over the Panhandle. South "
+    "winds of 10 to 15 mph with gusts up to 25 mph will bring dewpoints in the upper 60s as far "
+    "north as Waco by mid afternoon. Highs will climb into the mid to upper 80s, a few degrees "
+    "above normal for this time of year. The latest high resolution guidance is in good agreement "
+    "on the timing of the front, which should reach the Hill Country around 6 PM, the Interstate 35 "
+    "corridor by 9 PM and the Coastal Plains after midnight. Moderate instability and strong deep "
+    "layer shear will support a few supercells ahead of the front before storms merge into a line. "
+    "The tornado threat is low but not zero. Rainfall amounts of one half to one inch are expected, "
+    "with isolated totals near 2 inches where storms train over the same area. Low temperatures "
+    "Friday morning will range from the lower 50s in the Hill Country to the mid 60s near the "
+    "coast. .LONG TERM... (Friday night through Wednesday) High pressure builds in from the north "
+    "on Saturday. Relative humidity will fall to between 15 and 25 percent in the afternoon, and "
+    "with north winds of 15 to 20 mph across the western counties, elevated fire weather conditions "
+    "are possible. Sunday looks quiet, with sunny skies and highs in the lower 70s. Moisture "
+    "returns on Monday as the surface high shifts east and winds become southeast. The next "
+    "upper level disturbance approaches from the west late Monday into Tuesday. Models differ on "
+    "the strength of this system, and confidence in rain amounts is low at this time. Have kept "
+    "rain chances in the 30 to 40 percent range for now. Temperatures stay near normal through the "
+    "middle of next week. && .AVIATION... (18Z TAF Issuance) MVFR ceilings will lift to VFR by 19Z "
+    "at all sites. South winds become gusty this afternoon. A line of storms reaches the San "
+    "Antonio terminals near 02Z and Austin near 03Z, with brief IFR conditions and wind gusts to 40 "
+    "knots. Winds shift to the north behind the line, and VFR conditions return by 09Z. Expect north "
+    "winds of 10 to 15 knots on Friday. && .FIRE WEATHER... Critical fire weather conditions are not "
+    "expected through Friday. Minimum humidity values fall below 20 percent west of Highway 281 on "
+    "Saturday, and near critical conditions are possible there for a few hours."
+)
+
+
+def packed_vectors() -> list:
+    """Packed text (spec 8.1) and the Request that asks for it."""
+    from meshcore_weather.protocol import v5_builders as b
+
+    vectors = []
+    table = v5.text_table(1)
+    phone, ts = bytes.fromhex("010203040506"), 1789948200
+
+    def add(name: str, data: bytes, note: str) -> None:
+        vectors.append({"name": name, "hex": data.hex(), "decoded": v5.decode(data), "note": note})
+
+    def one_chunk(name: str, seq: int, subject: int, text: str, note: str, source: int,
+                  tag=v5.RequestTag()) -> None:
+        bodies, cut = b.fit_packed(text, table)
+        assert len(bodies) == 1 and not cut
+        add(name, v5.packed_text_chunks(seq, BOT, subject=subject, bodies=bodies, table=1, tag=tag,
+                                        source=source)[0], note)
+
+    add(
+        "request_reads_packed_text",
+        v5.encode_request(7, BOT, phone, ts, ">afd EWX", reads_packed=True),
+        "app -> bot: type byte 0x91, flags bit 0 = this app reads Packed text. The tag of its answer "
+        "is asker 513 (0x0201, key bytes 01 02 read little-endian) and ask 40 (the low byte of ts)",
+    )
+    bodies, cut = b.fit_packed(DISCUSSION, table)
+    assert len(bodies) == 4 and cut
+    chunks = v5.packed_text_chunks(50, BOT, subject=v5.SUBJECT_AFD, bodies=bodies, table=1,
+                                   tag=v5.request_tag(phone, ts), source=v5.SOURCE_GOES, cut=cut)
+    for i, chunk in enumerate(chunks):
+        add(
+            f"packed_text_afd_cut_chunk{i}",
+            chunk,
+            "type byte 0xD5: packed text, flags 0x5 = cut (bit 0) + source 1 GOES. The answer to "
+            "request_reads_packed_text; group 50, reassemble by (bot, group) in idx order and join the "
+            "texts with nothing between them. Each chunk decodes alone",
+        )
+    report = "METAR KAUS 150053Z 17008KT 10SM FEW250 {}/21 A2992 RMK AO2 SLP125"
+    texts = [report.format(t) for t in range(20, 45)] + [report.format(t) + " $" for t in range(20, 45)]
+    room = v5.MAX_PACKED_BYTES * 8
+
+    def spare(text: str) -> int:
+        return -v5.TextParse(table, text, room).cost[len(text)] % 8
+
+    one_chunk(
+        "packed_text_metar", 60, v5.SUBJECT_METAR, next(t for t in texts if 0 < spare(t) < 7),
+        "one chunk; the last byte is filled up with 1 bits, the start of PAD's code",
+        v5.SOURCE_INTERNET, v5.request_tag(phone, ts + 60),
+    )
+    one_chunk(
+        "packed_text_no_padding", 61, v5.SUBJECT_METAR, next(t for t in texts if spare(t) == 0),
+        "the last code ends with the last byte: no padding at all, and the bits run out between two codes",
+        v5.SOURCE_INTERNET, v5.request_tag(phone, ts + 120),
+    )
+    one_chunk(
+        "packed_text_seven_padding_bits", 62, v5.SUBJECT_METAR, next(t for t in texts if spare(t) == 7),
+        "the last byte holds one bit of the last code and seven padding bits, the most there can be",
+        v5.SOURCE_INTERNET, v5.request_tag(phone, ts + 180),
+    )
+    padded = v5.encode_packed_text(
+        64, BOT, subject=v5.SUBJECT_GENERAL, group=64, idx=0, total=1, table=1,
+        body=b.fit_packed("Nothing after this. ", table)[0][0] + b"\xff\xff\xff\x00",
+    )
+    add(
+        "packed_text_pad_code",
+        padded,
+        "decode only: a bot's padding is never a whole byte. Here the whole code of PAD follows the text, and "
+        "a byte after it that must not be read",
+    )
+    one_chunk(
+        "packed_text_escape", 63, v5.SUBJECT_RAINFALL,
+        "Rain in HI: ‘Ewa Gentry rain 72°F; Līhuʻe lgt rain 70°F",
+        "characters the table has no token for, as ESCAPE + 8 bits for each of their UTF-8 bytes (3 for "
+        "the first mark, 2 for the others). The tag is 0, 0: no Request is behind this answer",
+        v5.SOURCE_MIXED,
+    )
     return vectors
+
+
+def append_vectors(index: dict) -> None:
+    """Add the vectors the file does not hold yet, after the last one."""
+    text = VECTORS_PATH.read_text(encoding="utf-8")
+    held = {v["name"] for v in json.loads(text)}
+    new = [v for v in build_vectors(index) if v["name"] not in held]
+    if new:
+        end = "\n]\n"
+        assert text.endswith(end)
+        VECTORS_PATH.write_text(text[: -len(end)] + ",\n" + json.dumps(new, indent=2)[2:] + "\n",
+                                encoding="utf-8")
+    print(f"{VECTORS_PATH.relative_to(ROOT)}: {len(new)} vectors added")
 
 
 def write_vectors(index: dict) -> list:
@@ -812,7 +941,13 @@ def main() -> int:
     ap.add_argument(
         "--vectors", action="store_true", help="only write the test vectors"
     )
+    ap.add_argument(
+        "--append", action="store_true", help="only add the test vectors the file lacks"
+    )
     args = ap.parse_args()
+    if args.append:
+        append_vectors(build_index())
+        return 0
     both = not (args.index or args.vectors)
 
     index = write_index() if (both or args.index) else build_index()

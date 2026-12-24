@@ -28,8 +28,8 @@ PHONE = "aabbccddeeff"          # six key bytes of the phone asking
 TS = 1789660000
 
 
-def datagram(text=">d", to=BOT, sender=PHONE, ts=TS, seq=1):
-    return v5.encode_request(seq, to, bytes.fromhex(sender), ts, text)
+def datagram(text=">d", to=BOT, sender=PHONE, ts=TS, seq=1, reads_packed=False):
+    return v5.encode_request(seq, to, bytes.fromhex(sender), ts, text, reads_packed)
 
 
 def event(data, channel_idx=1, data_type=v5.DATA_TYPE, path_len=2, snr=6.0):
@@ -56,12 +56,14 @@ class Responder:
         self.calls: list[tuple[str, str]] = []
         self.again: list[bool] = []             # was each one a resend that passes the windows?
         self.rows: list[tuple] = []             # (its own feed row, the row of the answer before it)
+        self.packed: list = []                  # the tag of a request that reads Packed text
         self.outcome = outcome
 
-    async def handle_request(self, text, sender_key, ev=None, not_before=0.0, again=False, earlier=None):
+    async def handle_request(self, text, sender_key, ev=None, not_before=0.0, again=False, earlier=None, packed=None):
         self.calls.append((text, sender_key))
         self.again.append(again)
         self.rows.append((ev, earlier))
+        self.packed.append(packed)
         return self.outcome(text) if callable(self.outcome) else self.outcome
 
 

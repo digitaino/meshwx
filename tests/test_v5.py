@@ -114,7 +114,25 @@ def reencode(d: dict) -> bytes:
         )
     if name == "request":
         return v5.encode_request(
-            seq, bot, d["sender"], d["ts"], d["text"]
+            seq, bot, d["sender"], d["ts"], d["text"],
+            reads_packed=bool(d["flags"] & v5.FLAG_REQUEST_PACKED),
+        )
+    if name == "packed_text":
+        # The split of a chunk's own text is the split the whole reply had there.
+        table = v5.text_table(d["table"])
+        (body,) = v5.TextParse(table, d["text"], v5.MAX_PACKED_BYTES * 8).bodies(len(d["text"]))
+        return v5.encode_packed_text(
+            seq,
+            bot,
+            subject=d["subject"],
+            group=d["group"],
+            idx=d["idx"],
+            total=d["total"],
+            table=d["table"],
+            body=body,
+            tag=v5.RequestTag(d["asker"], d["ask"]),
+            source=d["source"],
+            cut=d["cut"],
         )
     if name == "coverage":
         return v5.encode_coverage(
@@ -238,12 +256,12 @@ def test_header_range_checks(seq, bot):
 
 
 def test_unknown_type_decodes_as_header_only():
-    data = v5.encode_header(9, BOT, 13, 3) + b"\x01\x02"
+    data = v5.encode_header(9, BOT, 14, 3) + b"\x01\x02"
     out = v5.decode(data)
     assert out == {
         "seq": 9,
         "bot": BOT,
-        "type": 13,
+        "type": 14,
         "name": "unknown",
         "flags": 3,
     }
@@ -1214,7 +1232,7 @@ def test_protocol_json_v5_block():
 
     with open(PROTOCOL_PATH, encoding="utf-8") as fh:
         proto = json.load(fh)
-    assert proto["version"] == 17
+    assert proto["version"] == 18
     assert "docs/MeshWX_v5_Spec.md" in proto["v5"]["notes"]
     # A warning's start, two bytes after the issue time.
     assert proto["v5"]["record_sizes"]["warning_begins"] == 2
@@ -1235,8 +1253,18 @@ def test_protocol_json_v5_block():
     assert block["types"] == {
         "warning": 1, "cancel": 2, "digest": 3, "observations": 4,
         "forecast": 5, "text": 6, "not_available": 7, "coverage": 8,
-        "request": 9, "area_sweep": 10, "radar": 11,
+        "request": 9, "area_sweep": 10, "radar": 11, "packed_text": 13,
     }
+    # Packed text: the limits, the flag that asks for it and the code tables.
+    packed = block["packed_text"]
+    assert block["flags"]["packed_text"] == {"cut": v5.FLAG_TEXT_CUT}
+    assert block["flags"]["request"] == {"reads_packed_text": v5.FLAG_REQUEST_PACKED}
+    assert block["limits"]["packed_text_chunks"] == [1, v5.MAX_PACKED_CHUNKS]
+    assert block["limits"]["packed_text_bytes_per_chunk"] == v5.MAX_PACKED_BYTES
+    assert block["record_sizes"]["packed_text_fixed"] == v5.PACKED_TEXT_FIXED
+    assert packed["max_code_bits"] == v5.MAX_CODE_BITS
+    assert packed["max_token_bytes"] == v5.MAX_TOKEN_BYTES
+    assert v5.TEXT_TABLE in [t["table"] for t in packed["tables"]]
     # Revision 11: radar tiles.
     radar = block["radar"]
     assert block["flags"]["radar"] == {"coarse": v5.FLAG_RADAR_COARSE, "partial": v5.FLAG_RADAR_PARTIAL}
@@ -1342,7 +1370,7 @@ def test_vectors_cover_every_message_type():
     names = {v5.decode(bytes.fromhex(v["hex"]))["name"] for v in _vectors()}
     assert names == {
         "warning", "cancel", "digest", "observations", "forecast", "text",
-        "not_available", "coverage", "request", "area_sweep", "radar",
+        "not_available", "coverage", "request", "area_sweep", "radar", "packed_text",
     }
 
 
@@ -1358,6 +1386,8 @@ def test_vector_decodes_and_reencodes(vector, monkeypatch):
         with pytest.raises(ValueError):
             reencode(decoded)
         as_an_older_bot(monkeypatch)
+    if vector["name"] == "packed_text_pad_code":
+        return              # no encoder writes PAD out; only a decoder reads it
     assert reencode(decoded).hex() == vector["hex"]
 
 

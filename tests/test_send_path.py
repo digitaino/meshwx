@@ -446,7 +446,7 @@ def test_every_request_waits_however_it_came(monkeypatch, tmp_path, hops):
         waits.append(t - time.monotonic())
 
     class Responder:
-        async def handle_request(self, text, key, ev=None, not_before=0.0, again=False, earlier=None):
+        async def handle_request(self, text, key, ev=None, not_before=0.0, again=False, earlier=None, packed=None):
             await note(not_before)
             return "1 packet(s), 20 B"
 

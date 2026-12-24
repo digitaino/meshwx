@@ -7,9 +7,9 @@ port it to Swift, Kotlin or C without chasing imports.
 
 Every v5 message is the ``data`` field of one MeshCore ``GRP_DATA`` packet on
 the ``#meshwx`` channel with ``data_type = 0xFF10``.  ``data`` is at most 165
-bytes and every message fits in one packet; only Text and Area sweep answers
-span several, and each of their packets carries its own group, index and
-total.  The encoders here build at most 157 (``MAX_SEND``); the decoders take
+bytes and every message fits in one packet; only Text, Packed text and Area
+sweep answers span several, and each of their packets carries its own group,
+index and total.  The encoders here build at most 157 (``MAX_SEND``); the decoders take
 anything up to 165 (``MAX_DATA``), the transport's limit.
 
 Every type but one travels bot -> app.  Request (type 9, spec 11) is the
@@ -33,8 +33,12 @@ All multi-byte integers are little-endian.  Times are Unix minutes
 
 from __future__ import annotations
 
+import json
 import struct
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+from typing import NamedTuple
 
 __all__ = [
     "DATA_TYPE",
@@ -52,6 +56,7 @@ __all__ = [
     "TYPE_REQUEST",
     "TYPE_AREA_SWEEP",
     "TYPE_RADAR",
+    "TYPE_PACKED_TEXT",
     "TYPE_NAMES",
     "SUBJECT_WARNING",
     "SUBJECT_AFD",
@@ -144,6 +149,14 @@ __all__ = [
     "encode_coverage",
     "encode_text",
     "text_chunks",
+    "RequestTag",
+    "TextTable",
+    "TextParse",
+    "text_table",
+    "cheapest_split",
+    "request_tag",
+    "encode_packed_text",
+    "packed_text_chunks",
     "encode_not_available",
     "encode_request",
     "decode_request",
@@ -202,6 +215,10 @@ TYPE_AREA_SWEEP = 10
 #: Radar (spec 13): one tile of a radar picture, as a quadtree of 2-bit
 #: levels.
 TYPE_RADAR = 11
+#: A narrative answer as codes of a published table of words and phrases
+#: (spec 8.1), for the apps whose Request says they read it.  Everyone else
+#: gets the same words as Text.
+TYPE_PACKED_TEXT = 13
 
 TYPE_NAMES = {
     TYPE_WARNING: "warning",
@@ -215,6 +232,7 @@ TYPE_NAMES = {
     TYPE_REQUEST: "request",
     TYPE_AREA_SWEEP: "area_sweep",
     TYPE_RADAR: "radar",
+    TYPE_PACKED_TEXT: "packed_text",
 }
 
 # Text subjects (spec 8).
@@ -284,6 +302,9 @@ FLAG_COVERAGE_OFFICES_CUT = 0x2
 #: a cut reply, so losing the last packet does not lose the fact.
 FLAG_TEXT_CUT = 0x1
 
+#: Request flags nibble, bit 0 (spec 11): this app reads Packed text.
+FLAG_REQUEST_PACKED = 0x1
+
 # Area sweep flags nibble (spec 12).
 #: Bit 0: entries were dropped because the sweep did not fit in eight packets.
 #: Set on *every* packet of the sweep, for the same reason the Text cut flag is.
@@ -330,6 +351,15 @@ SOURCE_MIXED = 3
 # sends; a decoder reads by each message's own counts, up to MAX_DATA.
 MAX_TEXT_BYTES = MAX_SEND - 8  # 149
 MAX_TEXT_CHUNKS = 8
+# Packed text (spec 8.1): a Text's 8 bytes, the table's number and the
+# request tag, then the codes.
+PACKED_TEXT_FIXED = 12
+MAX_PACKED_BYTES = MAX_SEND - PACKED_TEXT_FIXED  # 145
+MAX_PACKED_CHUNKS = 4
+#: The code table this bot writes with (client_data/text_table_1.json).
+TEXT_TABLE = 1
+MAX_CODE_BITS = 16
+MAX_TOKEN_BYTES = 24
 MIN_POLYGON_VERTICES = 3
 MAX_POLYGON_VERTICES = 30
 MAX_AREA_RUNS = 30
@@ -1393,6 +1423,307 @@ def _decode_text(data: bytes, hdr: Header) -> dict:
 
 
 # --------------------------------------------------------------------------
+# Packed text (type 13, spec 8.1)
+# --------------------------------------------------------------------------
+#
+# The words of a Text reply, written as codes of a table both ends hold.  A
+# code stands for a token, a string of 1 to 24 characters ("the ", " chance of
+# "), or is one of two controls: ESCAPE, followed by the 8 bits of one byte the
+# table has no token for, and PAD, which ends the body.  The codes are the
+# canonical Huffman codes of the table's code lengths, so the table publishes
+# lengths only.  Every chunk starts and ends between tokens and decodes alone.
+
+
+class RequestTag(NamedTuple):
+    """Which Request a Packed text answers: ``asker`` is the first two bytes
+    of the asking phone's public key, little-endian like ``bot``, and ``ask``
+    the low byte of that Request's ``ts``."""
+
+    asker: int = 0
+    ask: int = 0
+
+
+class TextTable:
+    """One code table: ``tokens`` and ``bits`` (code lengths) in code order.
+
+    Codes count upward along the list and shift left where the length grows,
+    so a symbol's code follows from its position alone.  ``escape`` and
+    ``pad`` are the positions of the two controls, whose token is "".
+    """
+
+    def __init__(self, number: int, tokens: "list[str]", bits: "list[int]",
+                 escape: int, pad: int) -> None:
+        n = len(tokens)
+        if not (1 <= number <= 255) or n != len(bits) or n < 2:
+            raise ValueError("text table: bad number or lengths")
+        if pad != n - 1 or not (0 <= escape < pad) or tokens[escape] or tokens[pad]:
+            raise ValueError("text table: bad controls")
+        if any(a > b for a, b in zip(bits, bits[1:])) or not (1 <= bits[0] and bits[-1] <= MAX_CODE_BITS):
+            raise ValueError("text table: code lengths out of order or range")
+        self.number, self.tokens, self.bits = number, tokens, bits
+        self.escape, self.pad = escape, pad
+        # For each length: its first code, that code's position, how many.
+        self._first = [0] * (MAX_CODE_BITS + 1)
+        self._index = [0] * (MAX_CODE_BITS + 1)
+        self._count = [0] * (MAX_CODE_BITS + 1)
+        self._codes: "list[int]" = []
+        code, prev = 0, bits[0]
+        for i, width in enumerate(bits):
+            code <<= width - prev
+            prev = width
+            if not self._count[width]:
+                self._first[width], self._index[width] = code, i
+            self._count[width] += 1
+            self._codes.append(code)
+            code += 1
+        if code != 1 << bits[-1]:
+            # Codes left over or run out: PAD would not be all ones.
+            raise ValueError("text table: the code lengths do not fill the code space")
+        self._where: "dict[str, int]" = {}
+        for i, token in enumerate(tokens):
+            if i in (escape, pad):
+                continue
+            if not (1 <= len(token) <= MAX_TOKEN_BYTES) or not all(c == "\n" or " " <= c <= "~" for c in token):
+                raise ValueError(f"text table: bad token {token!r}")
+            if self._where.setdefault(token, i) != i:
+                raise ValueError(f"text table: {token!r} is there twice")
+        if any(chr(c) not in self._where for c in range(32, 127)):
+            raise ValueError("text table: a printable ASCII character has no token")
+        self._cost = {token: bits[i] for token, i in self._where.items()}
+        self._longest = max(map(len, self._cost))
+
+    @classmethod
+    def from_json(cls, data: bytes) -> "TextTable":
+        """Read a table file (spec 16.4)."""
+        try:
+            doc = json.loads(data)
+            return cls(doc["table"], doc["tokens"], doc["bits"], doc["escape"], doc["pad"])
+        except (KeyError, TypeError) as exc:
+            raise ValueError(f"text table: not a table file: {exc}") from exc
+
+    def decode(self, body: bytes) -> str:
+        """The text of one chunk's codes, or ``ValueError``."""
+        out = bytearray()
+        code = width = 0
+        literal = -1                    # bits still to read of an escaped byte, or -1
+        for byte in body:
+            for shift in range(7, -1, -1):
+                code = code << 1 | byte >> shift & 1
+                if literal > 0:
+                    literal -= 1
+                    if not literal:
+                        out.append(code)
+                        code, literal = 0, -1
+                    continue
+                width += 1
+                at = code - self._first[width]
+                if not (0 <= at < self._count[width]):
+                    continue            # no code of this length: take one more bit
+                symbol = self._index[width] + at
+                code = width = 0
+                if symbol == self.pad:
+                    return self._text(out)
+                if symbol == self.escape:
+                    literal = 8
+                else:
+                    out += self.tokens[symbol].encode("ascii")
+        if literal > 0:
+            raise ValueError("packed text: the body ends inside an escaped byte")
+        return self._text(out)          # what is left of the last byte is padding
+
+    @staticmethod
+    def _text(out: bytearray) -> str:
+        try:
+            return out.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"packed text: not UTF-8: {exc}") from exc
+
+    def codes(self, piece: str) -> "list[tuple[int, int]]":
+        """(value, bits) of one piece of a parse: a token's code, or the
+        escaped bytes of one character the table has no token for."""
+        i = self._where.get(piece)
+        if i is not None:
+            return [(self._codes[i], self.bits[i])]
+        escape = (self._codes[self.escape], self.bits[self.escape])
+        return [pair for byte in piece.encode("utf-8") for pair in (escape, (byte, 8))]
+
+
+def cheapest_split(text: str, costs: "dict[str, int]", longest: int, escape: int,
+                   max_bits: "int | None" = None) -> "tuple[list[int], list[int], int]":
+    """The cheapest split into tokens of every prefix of ``text``.
+
+    ``costs`` is each token's code length, ``longest`` the longest token's
+    characters, ``escape`` the bits an escaped byte takes.  Returns
+    ``(cost, start, reach)``: ``cost[i]`` is the fewest bits the first ``i``
+    characters take and ``start[i]`` where the last piece of that split
+    begins, for ``i`` up to ``reach``.  With ``max_bits`` the work stops once
+    no longer prefix can cost that little.
+    """
+    n = len(text)
+    never = (escape + MAX_CODE_BITS) * 4 * (n + 1)      # over any real cost
+    cost = [0] + [never] * n
+    start = [0] * (n + 1)
+    dead = 0                                            # prefixes in a row over max_bits
+    get = costs.get
+    for i in range(n):
+        here = cost[i]
+        if max_bits is not None:
+            dead = dead + 1 if here > max_bits else 0
+            if dead >= longest:
+                return cost, start, i
+        for end in range(i + 1, min(i + longest, n) + 1):
+            bits = get(text[i:end])
+            if bits is not None and here + bits < cost[end]:
+                cost[end], start[end] = here + bits, i
+        if text[i] not in costs:
+            bits = here + escape * len(text[i].encode("utf-8"))
+            if bits < cost[i + 1]:
+                cost[i + 1], start[i + 1] = bits, i
+    return cost, start, n
+
+
+class TextParse:
+    """``text`` split into the tokens of ``table``, as far as ``max_bits``
+    reach (``reach`` characters), ready to be cut into chunks."""
+
+    def __init__(self, table: TextTable, text: str, max_bits: int) -> None:
+        self.table, self.text = table, text
+        self.cost, self._start, self.reach = cheapest_split(
+            text, table._cost, table._longest, table.bits[table.escape] + 8, max_bits)
+
+    def bodies(self, end: int, max_chunks: int = MAX_PACKED_CHUNKS,
+               max_bytes: int = MAX_PACKED_BYTES) -> "list[bytes] | None":
+        """The first ``end`` characters as chunk bodies, each filled before
+        the next is begun, or ``None`` when they need more than
+        ``max_chunks``."""
+        room = max_bytes * 8
+        if self.cost[end] > room * max_chunks:
+            return None
+        pieces: "list[str]" = []
+        at = end
+        while at:
+            pieces.append(self.text[self._start[at]:at])
+            at = self._start[at]
+        out: "list[bytes]" = []
+        value = used = 0
+        for piece in reversed(pieces):
+            codes = self.table.codes(piece)
+            width = sum(bits for _, bits in codes)
+            if used + width > room:
+                out.append(self._close(value, used))
+                value = used = 0
+            for code, bits in codes:
+                value = value << bits | code
+            used += width
+        out.append(self._close(value, used))
+        return out if len(out) <= max_chunks else None
+
+    @staticmethod
+    def _close(value: int, used: int) -> bytes:
+        """The bits as bytes, the last one filled up with 1 bits."""
+        spare = -used % 8
+        return (value << spare | (1 << spare) - 1).to_bytes((used + spare) // 8, "big")
+
+
+@lru_cache(maxsize=None)
+def text_table(number: int = TEXT_TABLE) -> "TextTable | None":
+    """The code table of that number from the bundle, or ``None`` when this
+    bundle does not have it."""
+    path = Path(__file__).resolve().parent.parent / "client_data" / f"text_table_{number}.json"
+    if not path.exists():
+        return None
+    table = TextTable.from_json(path.read_bytes())
+    if table.number != number:
+        raise ValueError(f"{path.name} holds table {table.number}")
+    return table
+
+
+def encode_packed_text(
+    seq: int,
+    bot: int,
+    *,
+    subject: int,
+    group: int,
+    idx: int,
+    total: int,
+    table: int,
+    body: bytes,
+    tag: RequestTag = RequestTag(),
+    source: int = SOURCE_UNSTATED,
+    cut: bool = False,
+) -> bytes:
+    """Encode one Packed text chunk from its finished ``body`` (see
+    ``TextParse.bodies``).  ``cut`` goes on every chunk, as in Text."""
+    if not (1 <= total <= MAX_PACKED_CHUNKS):
+        raise ValueError(f"total must be 1..{MAX_PACKED_CHUNKS}, got {total}")
+    if not (0 <= idx < total):
+        raise ValueError(f"idx must be 0..{total - 1}, got {idx}")
+    flags = pack_source(source, FLAG_TEXT_CUT if cut else 0)
+    out = encode_header(seq, bot, TYPE_PACKED_TEXT, flags) + struct.pack(
+        "<BBBBBHB",
+        _u8(subject, "subject"),
+        _u8(group, "group"),
+        idx,
+        total,
+        _u8(table, "table"),
+        _u16(tag[0], "asker"),
+        _u8(tag[1], "ask"),
+    ) + bytes(body)
+    return _check_size(out, "packed_text")
+
+
+def packed_text_chunks(
+    seq_start: int,
+    bot: int,
+    *,
+    subject: int,
+    bodies: "list[bytes]",
+    table: int,
+    tag: RequestTag = RequestTag(),
+    source: int = SOURCE_UNSTATED,
+    cut: bool = False,
+) -> "list[bytes]":
+    """The chunks of one reply, numbered as ``text_chunks`` numbers a Text."""
+    return [
+        encode_packed_text(
+            (seq_start + i) & 0xFF,
+            bot,
+            subject=subject,
+            group=seq_start & 0xFF,
+            idx=i,
+            total=len(bodies),
+            table=table,
+            body=body,
+            tag=tag,
+            source=source,
+            cut=cut,
+        )
+        for i, body in enumerate(bodies)
+    ]
+
+
+def _decode_packed_text(data: bytes, hdr: Header) -> dict:
+    _need(data, PACKED_TEXT_FIXED, "packed_text")
+    subject, group, idx, total, number, asker, ask = struct.unpack_from("<BBBBBHB", data, 4)
+    table = text_table(number)
+    out = hdr.as_dict()
+    out.update(
+        subject=subject,
+        group=group,
+        idx=idx,
+        total=total,
+        table=number,
+        asker=asker,
+        ask=ask,
+        # None: this bundle has no such table, so the words cannot be read.
+        text=None if table is None else table.decode(data[PACKED_TEXT_FIXED:]),
+        cut=bool(hdr.flags & FLAG_TEXT_CUT),
+        source=unpack_source(hdr.flags),
+    )
+    return out
+
+
+# --------------------------------------------------------------------------
 # Not available (type 7, spec 9)
 # --------------------------------------------------------------------------
 
@@ -1466,6 +1797,21 @@ class Request:
     def for_any_bot(self) -> bool:
         return self.bot == REQUEST_BOT_ANY
 
+    @property
+    def reads_packed(self) -> bool:
+        """The asking app reads Packed text."""
+        return bool(self.flags & FLAG_REQUEST_PACKED)
+
+    @property
+    def tag(self) -> RequestTag:
+        """What a Packed text answer to this Request carries."""
+        return request_tag(self.sender_prefix, self.ts)
+
+
+def request_tag(sender_prefix, ts: int) -> RequestTag:
+    """The tag of a Request from that sender at that time (spec 8.1)."""
+    return RequestTag(int.from_bytes(_sender_bytes(sender_prefix)[:2], "little"), _u32(ts, "ts") & 0xFF)
+
 
 def _sender_bytes(sender_prefix) -> bytes:
     """The six sender bytes, from raw bytes or from 12 hex characters."""
@@ -1488,13 +1834,14 @@ def encode_request(
     sender_prefix,
     ts: int,
     text: str,
+    reads_packed: bool = False,
 ) -> bytes:
     """Encode an app's Request datagram (spec 11).
 
     ``sender_prefix`` is six bytes of the sender's public key (or the same
     twelve hex characters), ``ts`` the sender's own Unix seconds — repeated on
     a resend, which is what makes it a copy — and ``text`` the `>` request of
-    section 14.  Nothing here is ever sent by the bot; it exists so the
+    section 14.  ``reads_packed`` says the app reads Packed text.  Nothing here is ever sent by the bot; it exists so the
     decoder has a matching encoder and the test vectors can be built.
 
     No ``source``: a request carries no weather, so its source bits stay
@@ -1509,7 +1856,7 @@ def encode_request(
             f"request text is {len(body)} bytes, over the {MAX_REQUEST_TEXT}-byte limit"
         )
     out = (
-        encode_header(seq, bot, TYPE_REQUEST)
+        encode_header(seq, bot, TYPE_REQUEST, FLAG_REQUEST_PACKED if reads_packed else 0)
         + sender
         + struct.pack("<I", _u32(ts, "ts"))
         + body
@@ -1523,7 +1870,8 @@ def decode_request(data: bytes) -> Request:
     Everything the spec calls a shape is checked here, because this is the one
     message the bot takes from strangers: the length, the type nibble, the
     sender's six bytes, and a text that is valid UTF-8, starts with `>` and is
-    at most 40 bytes.  The flags nibble is reserved and ignored.
+    at most 40 bytes.  Bit 0 of the flags nibble is ``reads_packed``; the other
+    bits are reserved and ignored.
     """
     if isinstance(data, str):
         data = bytes.fromhex(data)
@@ -2005,6 +2353,7 @@ _DECODERS = {
     TYPE_REQUEST: _decode_request,
     TYPE_AREA_SWEEP: _decode_area_sweep,
     TYPE_RADAR: _decode_radar,
+    TYPE_PACKED_TEXT: _decode_packed_text,
 }
 
 

@@ -601,11 +601,12 @@ class Scheduler:
                 logger.info("%s: %d packet(s), %d bytes", label, sent, nbytes)
             return sent, nbytes
 
-    # Where a multi-packet type keeps `group`, `idx` and `total`: Text
-    # (spec 8) and the Area sweep (spec 12), which numbers itself the same
-    # way from a different offset. The last number is the smallest packet the
+    # Where a multi-packet type keeps `group`, `idx` and `total`: Text and
+    # Packed text (spec 8), and the Area sweep (spec 12), which numbers itself
+    # the same way from a different offset. The last number is the smallest packet the
     # three fields fit in.
-    _GROUP_FIELDS = {v5.TYPE_TEXT: (5, 6, 7, 8), v5.TYPE_AREA_SWEEP: (8, 9, 10, 11)}
+    _GROUP_FIELDS = {v5.TYPE_TEXT: (5, 6, 7, 8), v5.TYPE_PACKED_TEXT: (5, 6, 7, 8),
+                     v5.TYPE_AREA_SWEEP: (8, 9, 10, 11)}
 
     def _stamp(self, msg: bytes, groups: dict[tuple[int, int], int],
                keep_groups: bool = False) -> bytes:

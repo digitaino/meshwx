@@ -1,7 +1,7 @@
 # MeshWX v5: the weather protocol for MeshCore apps
 
-**Protocol version 5.** Bundle: `protocol.json` version 17, `index.json` version 2,
-`pfm_points.json` version 2, `zips.json` version 1. Updated 19 October 2026.
+**Protocol version 5.** Bundle: `protocol.json` version 18, `index.json` version 2,
+`pfm_points.json` version 2, `zips.json` version 1, text table 1. Updated 24 December 2026.
 
 MeshWX is how a weather bot on a [MeshCore](https://meshcore.co) mesh tells apps about the
 weather: National Weather Service warnings, current conditions, forecasts, alert maps, radar and
@@ -67,7 +67,8 @@ not repeat it, or it is a new life-safety warning (section 3.6).
 
 [Appendix A: test vectors](#appendix-a-test-vectors)
 
-Sections 3 to 13 are the message types in type order: the section for type *n* is *n* + 2.
+Sections 3 to 13 are the message types in type order: the section for type *n* is *n* + 2. Packed
+text (type 13) is a Text in another form and is in section 8.
 
 ---
 
@@ -191,8 +192,8 @@ only v1.16.0 and later reports.
 The exception is a full Digest, 25 entries in 160 bytes (section 5). Its sender cannot hear its
 echo.
 
-Every message fits in one packet. Two kinds of answer can need more than one: Text (section 8) and
-Area sweep (section 12). Each of their packets is a complete message that carries its own group,
+Every message fits in one packet. Two kinds of answer can need more than one: a text reply, as Text
+or as Packed text (section 8), and an Area sweep (section 12). Each of their packets is a complete message that carries its own group,
 index and total.
 
 ### 2.2 Common header
@@ -222,7 +223,8 @@ Every message starts with these 4 bytes.
 | 9 | Request | app → bot | 11 |
 | 10 | Area sweep | bot → app | 12 |
 | 11 | Radar | bot → app | 13 |
-| 12 to 15 | Free for third-party experiments. A bot never sends them | | |
+| 13 | Packed text | bot → app | 8.1 |
+| 12, 14, 15 | Free for third-party experiments. A bot never sends them | | |
 
 ### 2.3 Data source
 
@@ -289,8 +291,8 @@ So a decoder:
 - **ignores a message of an unknown type**, whole;
 - **ignores flag bits** this document does not define (a sender sets them to 0);
 - **reads every list by its own count** and ignores bytes after the last field it knows. That is
-  how a decoder that does not know a Warning's start skips it (section 3.4). Text, Request and Area
-  sweep end in a field that runs to the end of the packet, so they cannot grow at the tail;
+  how a decoder that does not know a Warning's start skips it (section 3.4). Text, Packed text,
+  Request and Area sweep end in a field that runs to the end of the packet, so they cannot grow at the tail;
 - **never rejects a message for being longer than a bot sends.** Anything up to 165 bytes of
   `data` is valid;
 - **rejects a message that is shorter than its own fields and counts require.** It may also reject
@@ -692,6 +694,103 @@ trimmed reply carries no ellipsis: the flag is the signal. (Only a single word l
 whole reply is cut inside itself.) A cut reply and a reply with a chunk missing are different
 things (section 18.5).
 
+### 8.1 Packed text (type 13)
+
+The same reply with its words written as codes of a table both ends hold, about 2 bits a character
+instead of 8. A bot sends it only in answer to a Request whose flags bit 0 is set (section 11), and
+only for the answers that would otherwise be Text; every other request gets Text. **An app that
+sets the bit must still accept Text**: a bot without the table, or an older one, answers with
+type 6. A decoder that does not know type 13 ignores it whole (section 2.5).
+
+Flags nibble: bit 0 = **cut**, bits 2 and 3 = data source, both as in Text.
+
+| Offset | Size | Field | Meaning |
+|---|---|---|---|
+| 4 | 1 | `subject` | As in Text |
+| 5 | 1 | `group` | As in Text |
+| 6 | 1 | `idx` | As in Text |
+| 7 | 1 | `total` | Chunks in this reply, 1 to 4 |
+| 8 | 1 | `table` | The number of the code table the body is written with (section 16.4) |
+| 9 | 2 | `asker` | u16, the first two bytes of the asking phone's public key read as a little-endian number, as `bot` is: bytes 4 and 5 of its Request |
+| 11 | 1 | `ask` | The low byte of that Request's `ts`: byte 10 of the Request |
+| 12 | ≤ 145 | body | Codes, to the end of the packet |
+
+Bytes 4 to 7 are those of a Text, so one assembler serves both types. `asker` and `ask` are the
+**request tag**: they tell an app that an answer is its own without reading the words (section
+19.3). Every chunk carries them. Both are 0 when no Request is behind the answer, which happens only
+on a bot's debug bridge.
+
+**The text** is the one a Text reply would carry: one line, whitespace collapsed, cut by the same
+rule at a sentence or a word, with the cut flag on every chunk. A packed reply holds up to 4 × 145
+bytes of codes, about 2,000 characters of a forecast discussion, so it is often a longer excerpt
+than Text's 1192 bytes. **Every chunk decodes alone**: it begins and ends between two tokens and
+never splits the bytes of one character. Join the chunks' texts in `idx` order with nothing between
+them. A word can run on into the next chunk.
+
+**The table** is a list of symbols, each with a code length of 1 to 16 bits. A symbol is a
+**token**, a string of 1 to 24 printable ASCII characters or newlines (`the `, ` percent chance of
+`), or one of two controls:
+
+- **ESCAPE**: the next 8 bits are one byte of the text, for what the table has no token for. The
+  bytes of one non-ASCII character follow each other, each behind its own ESCAPE.
+- **PAD**: the body ends here.
+
+**The codes** are canonical Huffman codes and follow from the lengths alone. The table lists its
+symbols in code order, by length and then by position in the file. Never sort them by their text.
+Going down the list:
+
+```
+code = 0
+previous = bits[0]
+for i in 0 ..< count:
+    code = code << (bits[i] - previous)
+    previous = bits[i]
+    code_of[i] = code            // bits[i] bits, most significant first
+    code = code + 1
+```
+
+PAD is last, so its code is all ones at the greatest length. The codes fill the code space: any
+run of bits long enough is the start of some symbol.
+
+**Decoding.** Read the body from byte 12, each byte from its most significant bit down. Collect
+bits until they are the code of a symbol, act on it, and start again:
+
+- a token: append its characters;
+- ESCAPE: append the next 8 bits as one byte;
+- PAD: stop, whatever follows;
+- the packet ends between two codes, or inside one: stop. What is left over is padding.
+
+A bot fills the last byte up with 1 bits. That is at most 7 bits, all ones, so it is the start of
+PAD's code and never a token. The bytes collected are UTF-8. Refuse a chunk that is shorter than 12
+bytes, that ends inside the 8 bits after an ESCAPE, or whose bytes are not valid UTF-8, as a Text
+that is not valid UTF-8.
+
+A fast way to recognise a code needs three small arrays, filled while going down the list: for each
+length, its first code, the position of that code's symbol, and how many codes have that length.
+After each bit, with `n` bits collected as `value`: if `first[n] <= value < first[n] + count[n]`, the
+symbol is number `position[n] + value - first[n]`.
+
+**A small example.** Six symbols with the lengths 2, 2, 3, 3, 3, 3:
+
+| Symbol | Length | Code |
+|---|---|---|
+| space | 2 | `00` |
+| `rain` | 2 | `01` |
+| ESCAPE | 3 | `100` |
+| `S` | 3 | `101` |
+| `now` | 3 | `110` |
+| PAD | 3 | `111` |
+
+`Snow rain` is `101 110 00 01`, 10 bits, and six 1 bits of padding: `B8 7F`. Read back, that is
+`S`, `now`, space, `rain`, PAD. `°` (UTF-8 `C2 B0`) is `100 11000010 100 10110000`, 22 bits, and two
+of padding: `98 52 C3`. After the second byte two bits are left, `11`: the body ends inside a code.
+
+**A table the client does not have.** Do not show the chunk, and do not decode it with another
+table: the result is readable nonsense. Ask again once without the flag (section 19.5).
+
+A bot splits the text into the tokens that take the fewest bits. A decoder does not depend on that:
+any split decodes to the same text.
+
 ## 9. Not available (type 7)
 
 The bot cannot answer a request. 6 bytes in all; flags nibble 0.
@@ -786,7 +885,9 @@ route hop by hop and is lost silently when that route has gone stale, while a fl
 whichever way the mesh is shaped today, for about what a DM costs by its second try. It arrives in
 the one to three seconds a text request takes.
 
-The answer is the same as for any request: v5 messages flooded on `#meshwx`, to everyone.
+The answer is the same as for any request: v5 messages flooded on `#meshwx`, to everyone. The one
+difference is that a text answer can come as Packed text, when the Request says the app reads it. A
+request sent any other way has no flags and always gets Text.
 
 The header, read for a Request:
 
@@ -794,7 +895,7 @@ The header, read for a Request:
 |---|---|
 | `seq` | The **sender's** counter, one more for every Request it sends, including a resend. Informational: a bot recognises copies by `sender`, `ts` and `text`, not by `seq` |
 | `bot` | The bot asked, as `bot` in every message. `0xFFFF` = any bot. A bot ignores a Request that names another bot |
-| `type` | 9; flags nibble 0. A bot ignores the flags |
+| `type` | 9. Flags bit 0 = **reads Packed text**: the app decodes type 13 and holds a code table (section 8.1), so a text answer may come as Packed text. The other bits are 0, and a bot ignores them |
 
 Body:
 
@@ -824,6 +925,12 @@ after the bot's own resend (section 2.4) of the whole answer, because the two cr
 answers a copy, it drops any resend of its own still pending for the earlier answer, unless the copy
 is refused for a limit (reason 4): the pending resend then still goes out. A copy of a request that
 got no answer (a limit, the bot starting up) is answered at once.
+
+The flags are not part of this comparison, with one exception: a Request with bit 0 clear is not a
+copy of one that had it set. It is a new request and is answered at once, so an app that could not
+read a Packed text can ask for the Text. The answer to a copy takes the form that copy asks for, and
+a Packed text carries that copy's `ts` in its tag. A copy that gets nothing changes nothing: the
+answer already on its way keeps the tag it has (section 19.3).
 
 A copy with the same `ts` says the phone heard no answer, so the first one the bot answers passes
 the radar window (section 13.4) and the sweep cooldown (section 12.4); every other limit applies to
@@ -1148,6 +1255,10 @@ gives the Not available letter and reasons each can draw (section 9); any reques
 reason 0 while the bot starts up, 3 on a bot error, and 4 once the hour's budget is spent (14.4;
 except `>radar`, which then gets no reply).
 
+Where the table says **Text**, a Request with flags bit 0 set (section 11) gets Packed text (section
+8.1) with the same subject: `>wt`, `>afd`, `>hwo`, `>metar`, `>taf`, `>storm`, `>rain`, `>space` and
+`>sat`. Every other answer, Not available included, has one form.
+
 | Request | Answer | Refused |
 |---|---|---|
 | `>d` | A Digest of the bot's coverage (section 5) | `d` |
@@ -1255,13 +1366,14 @@ when it arrives, and asking again for something you hold spends airtime for ever
 ### 14.5 Missing packets: `>part`
 
 `>part <group> <idx>[,<idx>…]`, in decimal, for example `>part 212 1,4,6`. `group` is the `group`
-byte of an Area sweep (type 10) or a Text reply (type 6), and each `idx` is a packet number in it.
+byte of an Area sweep (type 10), a Text reply (type 6) or a Packed text reply (type 13), and each `idx` is a packet number in it.
 A phone holding 4 of 7 packets asks for the other 3 instead of the whole answer again.
 
 A bot keeps the bytes of its last **8** multi-packet answers for **10 minutes**, keyed by the
 `group` they went out with. It answers by sending the named packets again: the same bytes, with a
 new `seq` in byte 0 and **nothing else changed**. In particular `group` does not change, so the
-packets file under the answer they belong to. With the group gone, or none of the indexes in it:
+packets file under the answer they belong to, and a Packed text comes back as Packed text, with the
+tag of the Request it first answered, whoever asks and whatever that `>part`'s flags say. With the group gone, or none of the indexes in it:
 Not available `p`, reason 0. Ask for the whole answer again then, not for the parts.
 
 The per-sender rule applies, and every packet sent again counts against the hourly budget. A
@@ -1293,8 +1405,8 @@ its own coverage (section 10):
 | Coverage (section 10) | Every 3 hours |
 | Radar (section 13) | Only when the operator adds it: each new picture while there is precipitation near home, at most one per 15 minutes of picture time (see below), and one picture more when it clears |
 
-The intervals are the defaults; an operator can change them. Text and Area sweeps answer requests
-only.
+The intervals are the defaults; an operator can change them. Text, Packed text and Area sweeps answer
+requests only.
 
 - **Observations.** Stations report shortly before the hour, so the batch goes out at a fixed minute
   just after it, between :03 and :07 UTC. The bot's key sets which, so two bots do not send
@@ -1334,7 +1446,7 @@ of it the two optional polygon files.
 
 | File | Size | Contents | Used for |
 |---|---|---|---|
-| `protocol.json` | 21 KB | Under **`v5`**: the message types, flags, data source values, text subjects, Not-available reasons, warning tag values, limits, record sizes, sentinels and the `radar` block (grid, zooms, levels, loop limits, the fifteen products and their names, in wire order). At the top level: `version`, `events` (`"TO.W"` → its `event` byte), `event_names` (`short`, `long`), `event_severity_from_significance`, `sky_codes` and `index_file`. The other top-level tables (`messages`, `data_types`, `text_subjects`, `not_available_reasons` and the rest) are not MeshWX v5 and have other numbers: never use them | Every decode |
+| `protocol.json` | 21 KB | Under **`v5`**: the message types, flags, data source values, text subjects, Not-available reasons, warning tag values, limits, record sizes, sentinels, the `radar` block (grid, zooms, levels, loop limits, the fifteen products and their names, in wire order) and the `packed_text` block (the code tables, with each file's SHA-256). At the top level: `version`, `events` (`"TO.W"` → its `event` byte), `event_names` (`short`, `long`), `event_severity_from_significance`, `sky_codes` and `index_file`. The other top-level tables (`messages`, `data_types`, `text_subjects`, `not_available_reasons` and the rest) are not MeshWX v5 and have other numbers: never use them | Every decode |
 | `index.json` | 17 KB | `offices`: the `office` byte, the 125 WFOs in alphabetical order, then `NHC` (125, National Hurricane Center) and `WNS` (126, Storm Prediction Center). `stations`: the `station` u16, an ICAO list. `states`: the `state` index, state and territory codes | Warnings, digests, observations, coverage, sweeps |
 | `stations.json` | 184 KB | ICAO → name, state, lat, lon | Station search, labels, map pins |
 | `pfm_points.json` | 108 KB | `version` and `points`: `[name, office, lat, lon, zone]`, the list position being the `point` u16. Built from one day's products, so it is not the whole truth about what a bot can forecast: with no point near a place, ask `>f <lat>,<lon>` rather than deciding there is no forecast | Forecast labels, "forecast here" |
@@ -1345,6 +1457,7 @@ of it the two optional polygon files.
 | `counties.json` | 224 KB | County (`TXC453`) → name, state, representative lat, lon | Naming a warning's counties |
 | `counties.geojson` | 4.5 MB | County polygons (Census cartographic boundaries, 1:5M), `code`, `name` and `state` properties, Polygon or MultiPolygon | Filling counties on a map. Optional, like `zones.geojson` |
 | `wfos.json` | 9 KB | Office code → `states`, `lat`, `lon`, `zone_count`, in `index.json` `offices` order. `NHC` and `WNS` have no states or zones and carry a `name` | Office names, the `>afd` picker (skip entries with no states) |
+| `text_table_1.json` | 63 KB | The code table with number 1 (section 16.4) | Packed text. Optional: an app without it never sets flags bit 0 of a Request |
 | `weather_dict.json`, `regions.json`, `state_index.json` | | Not used by MeshWX v5 | |
 
 **UGC codes from runs.** A run decodes to codes: the state code from `index.json` `states`, then
@@ -1395,7 +1508,7 @@ Estancias de Florida, Fond du Lac), except as the first word (De Queen, Del Rio)
 
 ### 16.3 Versions
 
-The files that carry a `version` are at: `protocol.json` 17, `index.json` 2, `pfm_points.json` 2,
+The files that carry a `version` are at: `protocol.json` 18, `index.json` 2, `pfm_points.json` 2,
 `zips.json` 1. A version goes up when the protocol or the file's contents change in a way a client
 reads.
 
@@ -1403,6 +1516,31 @@ Every indexed table is **append-only**: a new entry goes at the end and no index
 meaning, so a stored warning, reading or forecast keeps reading correctly under a newer bundle. An
 index past the end of a client's table comes from a newer bundle than the client ships. A bot's
 advert does not carry a version; a new version is announced in the repository.
+
+A code table has its own rule (16.4): its file never changes at all.
+
+### 16.4 Code tables for Packed text
+
+`text_table_<n>.json` is code table number `n`, the `table` byte of a Packed text (section 8.1):
+
+| Key | Contents |
+|---|---|
+| `table` | The table's number |
+| `bits` | The code length of every symbol, in code order: never decreasing, at most 16 |
+| `tokens` | The string of every symbol, in the same order. The two controls have an empty string |
+| `escape` | The position of ESCAPE in both lists |
+| `pad` | The position of PAD: the last |
+
+It is JSON because every client already reads the bundle that way and JSON settles how a quote or a
+backslash is written; two flat lists because a loader is then one pass over them with no sorting.
+Every printable ASCII character is a token by itself. Table 1 has 4,193 symbols: 4,096 longer
+tokens, the 95 characters and the two controls.
+
+**A table never changes.** Both ends must hold the same one, and nothing on the air would show that
+they do not: the words would just come out wrong. So a better table is a new file with a new number,
+and the old file stays in the bundle for as long as bots use it. `protocol.json`
+`v5.packed_text.tables` lists each table with its file, size and SHA-256. Ship the file byte for byte
+and check it against that sum in a test. A bot whose file does not match answers with Text.
 
 ---
 
@@ -1490,6 +1628,10 @@ Per bot, keep the last `seq` and a short window of the messages accepted (the re
   arrives stays a hole; the cut flag on any chunk marks the whole reply. A `group` is a `seq`, so a
   busy bot reuses it within hours: start a new assembly when one is more than 10 minutes old (the
   bot's own `>part` window, 14.5).
+- **Packed text**: as Text, with 1 to 4 chunks: assemble by `(bot, group)`, and start a new assembly
+  when the chunk's type, `subject`, `total`, `table`, `asker` or `ask` differs from the one held.
+  Decode each chunk as it arrives, keep its text, and treat the reply as a Text reply from there on.
+  A chunk that does not decode is a chunk that did not arrive.
 - **Area sweep**: assemble by `(bot, group, built, total & 0x0F)`. A different `built` or `total`
   under the same `group` is a new sweep. Whether it is scoped can be read from any packet (bit 7);
   which states it covers only from packet 0. The cut and advisories flags on any packet hold for the
@@ -1674,7 +1816,7 @@ A forecast is stale 12 hours after `issued`: "issued 14 h ago".
 Show partial text with a "missing part" marker where a chunk never arrived, and offer `>part` for
 it (section 19.5). Show a **cut** reply (section 8) as an excerpt: the text, then a quiet line
 saying it was shortened for the radio. Do not show it as a fault or a missing chunk: every chunk
-arrived, and asking again gets the same 1192 bytes. Cut and missing are different things and must
+arrived, and asking again gets the same excerpt. A Packed text reply is shown the same way. Cut and missing are different things and must
 not share a marker.
 
 ### 18.6 Sky codes and icons
@@ -1765,7 +1907,7 @@ shares, in exactly the weather that loads it most.
 - **Use what others asked for.** Every answer is on the channel. Do not send a request the bot
   answered live in the last **5 minutes**, whoever asked: an alert list, readings, a forecast for a
   bundled point, a sweep of the same states, a Coverage statement, or the newest radar picture of
-  the same tile; and a Text reply only when it answered your own request. Always send `>part`, radar
+  the same tile; and a Text or Packed text reply only when it answered your own request. Always send `>part`, radar
   loops and every `>f` other than `>f <index>`. Send `>d`, `>w`, `>w <area>` and `>w <identity>`
   anyway while a gap is outstanding (17.2), and `>d`, `>w` and `>w <area>` while the Digest names a
   warning you do not hold or an upgrade's replacement has not arrived (17.3).
@@ -1785,8 +1927,10 @@ shares, in exactly the weather that loads it most.
 
 - Send every request as a **Request datagram** naming the bot you chose (section 20). Never
   `0xFFFF`, which would make every bot on the channel answer, and never as channel text.
+- **Set flags bit 0** (reads Packed text) on every Request when the app decodes type 13 and holds a
+  code table. It costs nothing on requests it does not apply to. Be ready for Text all the same.
 - **Resend once.** If no answer has arrived after **10 seconds**, send it again with the same
-  `sender`, `ts` and `text` under the next `seq` (section 11). Give up 10 seconds later; never a
+  `sender`, `ts`, `text` and flags under the next `seq` (section 11). Give up 10 seconds later; never a
   third time to the same bot. There is no acknowledgement for a datagram: the answer is the
   acknowledgement.
 - **A DM** only when the radio cannot send a datagram: no `CMD_SEND_CHANNEL_DATA`, no slot carrying
@@ -1819,6 +1963,17 @@ settle requests too (17.1); copies settle nothing.
   station in its first four words; `>wt` by the event's name, and an area's name when the warning is
   held; storm reports and rainfall by the state code as a word; `>afd`, `>space` and `>hwo` by
   subject alone. `>wt` and `>hwo` are matched only from the bot asked.
+- A **Packed text** reply is matched by its request tag: it is the answer to your request when it
+  comes from the bot asked, `asker` is the first two bytes of your key and `ask` is the low byte of
+  the request's `ts`, or of the `ts` of an earlier Request with flags bit 0 set and the same text
+  that you sent that bot in the 2 minutes before it. The bot takes the later one as a copy (section
+  11) and sends nothing more while the first answer is going out or has just gone out, and that
+  answer carries the earlier `ts`. So keep the `ts` of each Request for 2 minutes, not only the last
+  one's. Check the subject too, since `ask` repeats every 256 seconds: 0 for `>wt`, 1 `>afd`, 2
+  `>space`, 3 `>storm`, 4 `>rain`, 5 `>metar` and `>taf`, 6 `>hwo`, 8 `>sat`. Do not match its words:
+  a reply with any other tag is not the answer to this request. Only a tag of 0, 0 is matched by its
+  words, as a Text is. One chunk settles the request, unless it names a table you do not have
+  (19.5). Any app may show and keep a reply it can read, whoever asked.
 - A sweep is settled by its first packet from the bot asked; a radar request by a tile for the
   coordinate asked, from any bot; a loop by its first picture; `>part` by any packet it named, from
   the bot asked.
@@ -1841,7 +1996,15 @@ chance) and its first packet no more than **10 minutes** ago; after that only th
 is left to offer, because the bot no longer holds the bytes. Send it to the bot that sent the
 assembly, and keep the index list inside the 40-byte request. `>part 212 1,4,6` is three packets where `>wmap` would be eight, and the bot sends the
 bytes it sent before, so nobody has to redraw what they hold. File what comes back under the same
-`group`.
+`group`. This holds for Text, Packed text and sweeps alike.
+
+**A code table you do not have.** When a Packed text with your request's tag names a table the app
+lacks, send the request again with flags bit 0 clear and a new `ts`, and wait for a Text. This is the
+one request a client repeats by itself: do it once per request, whichever chunk brought the news, and
+5 seconds after the last send as always (19.1). While you wait for the Text, ignore Packed text with
+the tag of the first request: it is the rest of the answer you could not read, or the bot's own
+resend of it. If a Packed text comes with the tag of the second one, say that the app needs an
+update. Ignore a chunk with an unknown table that is not yours.
 
 ### 19.6 Radar
 
@@ -2069,7 +2232,9 @@ channel of its operator's choosing. They are for people, not for clients, and ne
    17.4, 19.4).
 10. Offer `>part` for a gap after 15 seconds and within 10 minutes, to the bot that sent it (19.5).
 11. Text replies: assemble by `(bot, group)`; show a missing chunk and a cut reply differently
-    (18.5).
+    (18.5). To read Packed text: build the codes from the table's lengths, decode each chunk alone,
+    set flags bit 0 on Requests, match the answer by its tag, accept Text as well, and ask once more
+    without the bit when the table is unknown (8.1, 16.4, 17.4, 19.3, 19.5).
 12. Radar: compute tiles with `floor(x / step + 0.5)`; decode the quadtree most significant bit
     first; read `bounds` before reading a 0 as dry; show `taken` with every tile; keep tiles by
     `(south, west, zoom, taken)` and pool them across bots; pair a `>radar` refusal by the letter
@@ -2092,7 +2257,9 @@ within the send limit to the same hex.
 Two vectors are longer than a bot sends and are **decode only**: `text_warning_narrative_chunk0`
 (165 bytes, the transport maximum) and `area_sweep_national_packet0` (163 bytes, 38 entries). A
 decoder must read them (section 2.5); an encoder held to the 157-byte send limit refuses them, as
-the reference encoder does.
+the reference encoder does. `packed_text_pad_code` is decode only too: it carries PAD's whole code,
+which a bot never writes. An encoder that splits a text into other tokens than the reference makes
+other bytes for the `packed_text_` vectors, and they are right if they decode to the same text.
 
 The vectors are built to exercise a decoder, not copied from the air: their times, texts and
 values are not always what a bot would send for the same input. `observations_three_stations`
@@ -2105,7 +2272,7 @@ does not send. Decode them as they are.
 
 Every decoded message has `seq`, `bot`, `type` (the high nibble), `name` (`warning`, `cancel`,
 `digest`, `observations`, `forecast`, `text`, `not_available`, `coverage`, `request`,
-`area_sweep`, `radar`) and `flags` (the whole low nibble, source bits included), and `source`
+`area_sweep`, `radar`, `packed_text`) and `flags` (the whole low nibble, source bits included), and `source`
 (the data source, 2.3) for every type but Cancel, Not available, Coverage and Request. A sentinel
 decodes as `null`, except `gust` 0 and `feels` 0, which stay 0. Times in Unix minutes get a `_min`
 suffix. Coordinates are degrees rounded to 4 decimals. A compass nibble decodes as `wind_dir_deg`
@@ -2120,9 +2287,10 @@ NW, NNW. A flag bit decodes as a boolean named after it.
 | Observations | `ts` → `ts_min`; per station `temp_f`, `dewpoint_f`, `sky`, `wind_mph`, `gust_mph`, `visibility_mi`, `pressure` → `pressure_inhg` (29 + p / 100, 2 decimals), `humidity_pct`, `feels` → `feels_delta_f`, age nibble → `age_min` (× 10, `null` without ages) |
 | Forecast | `issued` → `issued_min`; `first` → `first_period`; per period `high_f`, `low_f`, `pop` → `pop_pct`, `cond` → `sky`, `thunder`, `wintry`, `windy`, `fog`, wind → `wind_dir_deg`, `wind_dir`, `wind_mph` (speed nibble × 5) |
 | Text | as on the wire, flags bit 0 → `cut` |
+| Packed text | as on the wire, flags bit 0 → `cut`; the body → `text`, or `null` when the decoder has no such table |
 | Not available | `request` → `request` (the letter) and `request_code` (its byte) |
 | Coverage | `radius` → `radius_km`; runs → `areas`; flags → `zones_cut`, `offices_cut` |
-| Request | `sender` → lower-case hex; `ts` stays Unix seconds |
+| Request | `sender` → lower-case hex; `ts` stays Unix seconds; reads Packed text is `flags` 1 |
 | Area sweep | `built` → `built_min`; `total` → `total` (masked) and `scoped`; entries `{event, state, county, start, run}`; scope entries are lifted out of `entries` into `scope`, a list of state indices; flags → `cut`, `advisories` |
 | Radar | `taken` → `taken_min`; `shape` → `zoom`, `product`; `bounds` → `[row0, row1, col0, col1]`; the cells → `size` (32 or 16) and `rows`, one string of level digits per row, north row first; flags → `coarse`, `partial` |
 
@@ -2155,3 +2323,10 @@ NW, NNW. A flag bit decodes as a boolean named after it.
 | `radar_tile` | Radar | 131 | A real tile: a squall line across Dallas, cut from the Southern Plains picture |
 | `radar_tile_coarse_partial` | Radar | 32 | The coarse and partial flags, with `bounds` |
 | `not_available_radar` | Not available | 6 | Letter `x`, reason 4 |
+| `request_reads_packed_text` | Request | 22 | `>afd EWX` with flags bit 0: reads Packed text |
+| `packed_text_afd_cut_chunk0` to `_chunk3` | Packed text | 156, 157, 157, 149 | The four-chunk answer to that Request: the cut flag, data source 1, the request tag |
+| `packed_text_metar` | Packed text | 32 | One chunk |
+| `packed_text_no_padding` | Packed text | 32 | The last code ends with the last byte |
+| `packed_text_seven_padding_bits` | Packed text | 34 | One bit of code in the last byte, seven of padding |
+| `packed_text_pad_code` | Packed text | 26 | PAD's whole code, and a byte after it to ignore. Decode only |
+| `packed_text_escape` | Packed text | 68 | ESCAPE for characters of two and three bytes; the tag 0, 0 |

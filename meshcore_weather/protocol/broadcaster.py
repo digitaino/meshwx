@@ -224,13 +224,16 @@ class AppResponder:
 
     async def handle_request(self, text: str, sender_key: str, ev: dict | None = None,
                              not_before: float = 0.0, again: bool = False,
-                             earlier: dict | None = None) -> str:
+                             earlier: dict | None = None,
+                             packed: v5.RequestTag | None = None) -> str:
         """Answer one `>` request. Returns a short outcome for the log.
         Nothing goes out before `not_before` (time.monotonic; see
         main.reply_not_before). `again`: this is the app's resend of a request
         it heard no answer to, so the radar window and the sweep cooldown do
         not hold it back. `earlier`: the traffic event of the last answer to
-        this same request, whose echo resends this one replaces."""
+        this same request, whose echo resends this one replaces. `packed`: the
+        tag of a Request datagram whose app reads Packed text; a narrative
+        answer to anything else is Text."""
         now = time.time()
         if now - self._last_by_sender.get(sender_key, 0.0) < settings.app_sender_gap_s:
             return "rate limited"
@@ -279,7 +282,7 @@ class AppResponder:
                 msgs = await asyncio.get_running_loop().run_in_executor(
                     None, self._radar_answer, arg, seq, bot, again)
             else:
-                msgs = self._answer(cmd, arg, seq, bot, again)
+                msgs = self._answer(cmd, arg, seq, bot, again, packed)
         except Exception:
             logger.exception("App request %r failed", text)
             msgs = [b.not_available(seq.next(), bot, cmd, v5.REASON_BOT_ERROR)]
@@ -485,7 +488,8 @@ class AppResponder:
                 return False        # this one has not been covered: build it
         return True
 
-    def _answer(self, cmd: str, arg: str, seq: b.SeqCounter, bot: int, again: bool = False) -> list[bytes]:
+    def _answer(self, cmd: str, arg: str, seq: b.SeqCounter, bot: int, again: bool = False,
+                packed: v5.RequestTag | None = None) -> list[bytes]:
         ctx = self._scheduler.context()
         # Every message aggregated from many products states the store-wide
         # source; the ones built from a single product take that product's
@@ -574,7 +578,7 @@ class AppResponder:
                     text = " ".join(x for x in (w.get("headline"), w.get("description")) if x)
                     return b.text_messages(seq, bot, v5.SUBJECT_WARNING,
                                            text or "No narrative available.",
-                                           source=WeatherStore.product_source(w))
+                                           source=WeatherStore.product_source(w), packed=packed)
             return [b.not_available(seq.next(), bot, "w", v5.REASON_NO_DATA)]
 
         if cmd == "o":
@@ -627,10 +631,10 @@ class AppResponder:
             if prod is None:
                 return [b.not_available(seq.next(), bot, "a", v5.REASON_NO_DATA)]
             return b.text_messages(seq, bot, v5.SUBJECT_AFD, _afd_body(prod.raw_text),
-                                   source=self.store.product_source(prod))
+                                   source=self.store.product_source(prod), packed=packed)
 
         if cmd in ("metar", "taf"):
-            return self._station_report(cmd, arg, seq, bot, ctx.home, store_source)
+            return self._station_report(cmd, arg, seq, bot, ctx.home, store_source, packed)
 
         if cmd == "hwo":
             from meshcore_weather.core import services
@@ -645,7 +649,7 @@ class AppResponder:
             if not text:
                 return [b.not_available(seq.next(), bot, cmd, v5.REASON_NO_DATA)]
             return b.text_messages(seq, bot, v5.SUBJECT_HWO, text,
-                                   source=self.store.product_source(ol.product))
+                                   source=self.store.product_source(ol.product), packed=packed)
 
         # `>sat` is always Text, "not reporting" included: that is the answer.
         if cmd in ("space", "storm", "rain", "sat"):
@@ -655,13 +659,14 @@ class AppResponder:
             # `>sat` describes the bot's own receiver, not a weather product,
             # so it states no source (spec 2.3).
             source = v5.SOURCE_UNSTATED if cmd == "sat" else store_source
-            return b.text_messages(seq, bot, subject, text, source=source) if text else []
+            return b.text_messages(seq, bot, subject, text, source=source, packed=packed) if text else []
 
         return [b.not_available(seq.next(), bot, cmd, v5.REASON_UNSUPPORTED)]
 
     def _station_report(self, cmd: str, arg: str, seq: b.SeqCounter, bot: int,
                         home: tuple[float, float] | None,
-                        source: int = v5.SOURCE_UNSTATED) -> list[bytes]:
+                        source: int = v5.SOURCE_UNSTATED,
+                        packed: v5.RequestTag | None = None) -> list[bytes]:
         """`>metar` / `>taf`. A request that names a station gets that
         station's own report, starting `METAR <ICAO>` / `TAF <ICAO>`, or Not
         available: the app files the text under the ICAO it asked for, so a
@@ -684,7 +689,7 @@ class AppResponder:
                 text = services.station_taf(self.store, icao)
             if not text:
                 return [b.not_available(seq.next(), bot, cmd, v5.REASON_NO_DATA)]
-            return b.text_messages(seq, bot, v5.SUBJECT_METAR, text, source=source)
+            return b.text_messages(seq, bot, v5.SUBJECT_METAR, text, source=source, packed=packed)
         loc = resolver.resolve(arg) if arg else (resolver.resolve_by_coords(*home) if home else None)
         if not loc:
             return [b.not_available(seq.next(), bot, cmd, v5.REASON_UNKNOWN_LOCATION)]
@@ -696,22 +701,17 @@ class AppResponder:
             text = render_text.taf(loc, tf) if tf else None
             if tf is not None:
                 source = self.store.product_source(tf.product)   # this one does carry it
-        return b.text_messages(seq, bot, v5.SUBJECT_METAR, text, source=source) if text else []
+        return b.text_messages(seq, bot, v5.SUBJECT_METAR, text, source=source, packed=packed) if text else []
 
 
-def _afd_body(raw: str, limit: int = 4000) -> str:
-    """The forecast discussion without its product header.
-
-    This does not cut for the air. It used to stop at 1200 characters, which
-    landed mid-word as often as not; `v5_builders.text_messages` now trims at
-    a sentence and flags the reply as cut, which is the honest version of the
-    same thing. `limit` only bounds the work for a runaway product.
-    """
+def _afd_body(raw: str) -> str:
+    """The forecast discussion without its product header, whole:
+    `v5_builders.text_messages` trims it at a sentence to what the answer's
+    message type holds, and flags the reply as cut."""
     lines = raw.splitlines()
     start = 0
     for i, line in enumerate(lines[:30]):
         if line.strip().startswith(".") and "DISCUSSION" not in line.upper():
             start = i
             break
-    body = " ".join(l.strip() for l in lines[start:] if l.strip() and not l.strip().startswith("$$"))
-    return body[:limit]
+    return " ".join(l.strip() for l in lines[start:] if l.strip() and not l.strip().startswith("$$"))

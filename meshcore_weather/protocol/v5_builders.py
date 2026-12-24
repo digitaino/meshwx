@@ -9,12 +9,14 @@ where the numbers come from.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 
 from meshcore_weather.geodata import resolver
@@ -1074,6 +1076,27 @@ def _fits(text: str) -> bool:
         return False
 
 
+def _cut_end(text: str, end: int, fits=lambda i: True) -> int:
+    """Where to stop in a text of which at most the first `end` characters
+    fit: after the last sentence, else the last word, else at `end`. `fits`
+    refuses a stop short of `end` that does not fit either."""
+    # `end` is short of the whole text (it did not fit), so text[end] exists:
+    # it is the first character the cut drops. A boundary sitting exactly
+    # there counts, which is why the sentence scan starts at end - 1 and the
+    # word scan at end.
+    for i in range(end - 1, -1, -1):
+        if text[i] in _SENTENCE_ENDS and text[i + 1] == " " and fits(i + 1):
+            return i + 1
+    for i in range(end, -1, -1):
+        if text[i] == " " and fits(i):
+            return i
+    # One word longer than the whole budget. Nothing to cut on cleanly, and
+    # an empty reply helps nobody, so the hard prefix goes out flagged.
+    while not fits(end):
+        end -= 1
+    return end
+
+
 def fit_text(text: str) -> tuple[str, bool]:
     """Trim `text` to what eight chunks hold, and say whether it was cut.
 
@@ -1097,34 +1120,56 @@ def fit_text(text: str) -> tuple[str, bool]:
             lo = mid
         else:
             hi = mid - 1
-    end = lo
+    return text[:_cut_end(text, lo)].rstrip(), True
 
-    # `end` is short of the whole text (it did not fit), so text[end] exists:
-    # it is the first character the cut drops. A boundary sitting exactly
-    # there counts, which is why the sentence scan starts at end - 1 and the
-    # word scan at end.
-    for i in range(end - 1, -1, -1):
-        if text[i] in _SENTENCE_ENDS and text[i + 1] == " ":
-            return text[:i + 1].rstrip(), True
-    for i in range(end, -1, -1):
-        if text[i] == " ":
-            return text[:i].rstrip(), True
-    # One word longer than the whole budget. Nothing to cut on cleanly, and
-    # an empty reply helps nobody, so the hard prefix goes out flagged.
-    return text[:end].rstrip(), True
+
+@lru_cache(maxsize=1)
+def packed_table() -> v5.TextTable | None:
+    """The code table for Packed text, or None (logged) when the bundle's file
+    is missing or is not the one protocol.json names: the bot then answers
+    everyone with Text, since a phone would read other words off it."""
+    try:
+        listed = json.loads((_CLIENT_DATA / "protocol.json").read_text())["v5"]["packed_text"]["tables"]
+        entry = next(t for t in listed if t["table"] == v5.TEXT_TABLE)
+        if hashlib.sha256((_CLIENT_DATA / entry["file"]).read_bytes()).hexdigest() != entry["sha256"]:
+            raise ValueError(f"{entry['file']} is not the file protocol.json names")
+        return v5.text_table(v5.TEXT_TABLE)
+    except Exception:
+        logger.exception("No code table for Packed text; answering with Text")
+        return None
+
+
+def fit_packed(text: str, table: v5.TextTable) -> tuple[list[bytes], bool]:
+    """The chunk bodies of `text` as Packed text, and whether it was cut: the
+    same stops as `fit_text`, at what MAX_PACKED_CHUNKS chunks hold."""
+    parse = v5.TextParse(table, text, v5.MAX_PACKED_CHUNKS * v5.MAX_PACKED_BYTES * 8)
+    if parse.reach == len(text):
+        whole = parse.bodies(len(text))
+        if whole is not None:
+            return whole, False
+    end = _cut_end(text, min(parse.reach, len(text) - 1), lambda i: parse.bodies(i) is not None)
+    return parse.bodies(end), True
 
 
 def text_messages(seq: SeqCounter, bot: int, subject: int, text: str,
-                  source: int = v5.SOURCE_UNSTATED) -> list[bytes]:
-    """One reply as Text chunks, numbered from the counter.
+                  source: int = v5.SOURCE_UNSTATED,
+                  packed: v5.RequestTag | None = None) -> list[bytes]:
+    """One reply as Text chunks, numbered from the counter; as Packed text
+    chunks when `packed` holds the tag of a Request that reads them.
 
     The counter advances exactly once per chunk transmitted, so the caller's
     seq accounting is unchanged whether or not the text had to be cut.
     """
     text = " ".join(text.split())
-    body, cut = fit_text(text)
+    table = packed_table() if packed is not None else None
     start = seq.next()
-    msgs = v5.text_chunks(start, bot, subject=subject, text=body, source=source, cut=cut)
+    if table is not None:
+        bodies, cut = fit_packed(text, table)
+        msgs = v5.packed_text_chunks(start, bot, subject=subject, bodies=bodies, table=table.number,
+                                     tag=packed, source=source, cut=cut)
+    else:
+        body, cut = fit_text(text)
+        msgs = v5.text_chunks(start, bot, subject=subject, text=body, source=source, cut=cut)
     for _ in msgs[1:]:
         seq.next()
     return msgs

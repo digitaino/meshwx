@@ -230,6 +230,27 @@ def test_a_request_is_answered_on_the_air_and_therefore_on_the_feed(client):
     assert c.get("/api/bridge/datagrams?since=1").json()["datagrams"] == []
 
 
+def test_a_bridged_request_can_ask_for_packed_text(client):
+    c, bot, _ = client
+    bot._broadcaster._render_text = lambda cmd, arg: "No storm reports in Texas."
+
+    def answer(**body):
+        since = datagram_feed.cursor
+        r = c.post("/api/bridge/request", json={"text": ">storm TX", **body})
+        assert r.status_code == 200 and r.json()["ok"]
+        return v5.decode(bytes.fromhex(datagram_feed.since(since)[0].hex))
+
+    assert answer(client="a")["name"] == "text"
+    assert answer(client="b", packed=False)["name"] == "text"
+    untagged = answer(client="c", packed=True)
+    assert (untagged["name"], untagged["asker"], untagged["ask"]) == ("packed_text", 0, 0)
+    tagged = answer(client="d", packed=True, sender="aabbccddeeff", ts=0x6A000020)
+    assert (tagged["asker"], tagged["ask"], tagged["text"]) == (0xBBAA, 0x20, "No storm reports in Texas.")
+    for bad in ({"sender": "aabb", "ts": 5}, {"sender": "aabbccddeeff"}, {"ts": 5}):
+        assert c.post("/api/bridge/request",
+                      json={"text": ">storm TX", "client": "e", "packed": True, **bad}).status_code == 400
+
+
 def test_the_bridge_client_is_just_another_sender(client):
     """Same spacing per sender, same hourly packet budget."""
     c, bot, _ = client

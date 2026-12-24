@@ -1206,6 +1206,7 @@ class DmRequest:
     resent: bool = False                               # the copy being answered repeats the timestamp
     window_skipped: bool = False                       # a copy has passed the radar window and sweep cooldown
     ev: dict | None = field(default=None, repr=False)
+    packed: bool = False                               # the Request datagram last answered reads Packed text
 
 
 class DmRequests:
@@ -1233,25 +1234,30 @@ class DmRequests:
         return lock
 
     def match(self, key: str, sender_ts: int | None, text: str, now: float,
-              paging_on: Callable[[DmRequest | None], DmRequest | None] | None = None
-              ) -> tuple[DmRequest, str | None]:
+              paging_on: Callable[[DmRequest | None], DmRequest | None] | None = None,
+              packed: bool | None = None) -> tuple[DmRequest, str | None]:
         """The request this DM belongs to and how it matched; None: a new request, now on record.
 
         `paging_on` is for `more`, which people repeat on purpose. When the DM
         has a sender timestamp that matched nothing, it replaces the
         same-text rule: given the same-text request inside the window (or
-        None), it returns the request this DM copies, or None for a new one."""
+        None), it returns the request this DM copies, or None for a new one.
+
+        `packed` is a Request datagram's flag (None: a DM). Without it, the
+        same words are not a copy of a request that had it: an app that could
+        not read a Packed text answer asks once more for a Text one."""
         window, retain = settings.dm_copy_window_s, settings.dm_copy_retain_s
         keep = max(window, retain)
         reqs = [r for r in self._by_key.get(key, ()) if now - r.first_at <= keep]
         norm = normalise_request(text)
         hit = how = None
+        same = [r for r in reqs if r.norm == norm and not (packed is False and r.packed)]
         if sender_ts is not None:
-            hit = next((r for r in reversed(reqs) if r.norm == norm and sender_ts in r.timestamps
+            hit = next((r for r in reversed(same) if sender_ts in r.timestamps
                         and now - r.first_at <= retain), None)
             how = "same timestamp" if hit else None
         if hit is None:
-            hit = next((r for r in reversed(reqs) if r.norm == norm and now - r.first_at <= window), None)
+            hit = next((r for r in reversed(same) if now - r.first_at <= window), None)
             how = "same text" if hit else None
             if paging_on is not None and sender_ts is not None:
                 hit = paging_on(hit)
@@ -1263,7 +1269,8 @@ class DmRequests:
             if sender_ts is not None and len(hit.timestamps) < 16:
                 hit.timestamps.add(sender_ts)
         else:
-            hit = DmRequest(key, norm, now, {sender_ts} if sender_ts is not None else set())
+            hit = DmRequest(key, norm, now, {sender_ts} if sender_ts is not None else set(),
+                            packed=bool(packed))
             reqs = (reqs + [hit])[-self.PER_SENDER:]
         self._by_key[key] = reqs
         if len(self._by_key) > self.SENDERS:
