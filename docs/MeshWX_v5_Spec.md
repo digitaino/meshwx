@@ -604,7 +604,7 @@ Per period, 5 bytes:
 |---|---|---|
 | 1 | `high` | i8 °F, the day's high; 127 = not available |
 | 1 | `low` | i8 °F, the night's low; 127 = not available |
-| 1 | `pop` | u8 probability of precipitation, percent; 255 = not given (a bot sends 0 when the product gives none) |
+| 1 | `pop` | u8 probability of precipitation, percent, the higher of the day's and the following night's; 255 = not given (a bot sends 0 when the product gives none) |
 | 1 | `cond` | Low nibble: sky code. High nibble: bit 4 thunder, bit 5 wintry, bit 6 windy, bit 7 fog |
 | 1 | `wind` | High nibble: direction (16-point compass). Low nibble: speed / 5 mph, 15 = 75 mph or more |
 
@@ -616,17 +616,38 @@ sends whole days, so `first` is even and entry `i` is the day `first / 2 + i` da
 date. An evening issuance usually has no useful rest of today, so its first entry is tomorrow and
 `first` is 2. Every entry carries a high and a low: a bot fills both, from the product's daily
 extremes or else its 3-hourly temperatures, and ends the list at a day it cannot fill. 127 is
-reserved for a half of the day the product does not cover; it does not mark a night.
+reserved for a half of the day the product does not cover; it does not mark a night. The night of an
+entry is the one that follows its day, for `low` and `pop` alike. The product gives its chances for
+12-hour periods, in the contiguous states 12Z to 00Z for the day and 00Z to 12Z for the night. It
+usually ends with the last day's evening, so the last entry's `pop` is that day's chance alone.
 
 The half-day ids leave room for day and night entries without a format change. Read whole days
 unless `first` is odd or the entries alternate between a missing high and a missing low; then read
 half-day periods, entry `i` being period `first + i`, and show alternating day and night rows. Both vectors decode (Appendix A): `forecast_seven_days` is what a bot sends,
 `forecast_seven_periods` the half-day form.
 
+**The sky code in `cond`**, as a bot sets it, is the first of these the product expects in a slot
+between 06 and 18 local time: thunderstorm (10), snow (9: snow, snow showers, flurries or blowing
+snow), rain (8), drizzle (11), fog (5), else the greatest cloud cover. A kind of precipitation is
+expected when the product calls it a chance (30 percent) or more; a slight chance is left out. Rain never
+hides snow. Sleet, freezing rain and freezing drizzle have no code of their own: without snow or
+thunder they go as rain (8) with the wintry flag. Rain with that flag means ice, or blowing snow, at
+some hour of the local day, not always the hours of the rain; a client shows the day as sleet.
+
 **The flags in `cond`**, as a bot sets them: thunder when any 3- or 6-hourly slot of the local day
-has a thunderstorm chance, likely or definite; wintry for sleet, freezing rain, freezing drizzle
-or blowing snow (a cold, dry night does not set it); windy for a sustained wind of 30 mph or more
-or gusts of 40 mph or more; fog for fog or patchy fog, never haze.
+has a chance of thunderstorms or more; wintry for the same of sleet, freezing rain or freezing
+drizzle, for blowing snow, and for any snow expected between 06 and 18 local time, so a snow code
+always comes with it and a thunderstorm code can (a cold, dry night does not set it); windy for a
+sustained wind of 30 mph or more or gusts of 40 mph or more; fog for fog, dense or patchy fog, never
+haze.
+
+The sky code covers the daytime, the flags the local day from midnight to midnight except as said for
+snow, and `pop` the day and the following night. A high `pop` beside a dry sky code is therefore usually the coming
+night's, and the entry does not reliably say whether that night brings rain, snow or ice.
+
+**`wind`** is the daytime average for the first days. For the later days the product gives a class,
+the strongest sustained wind of the 12 hours, and a bot sends: light 5 mph, gentle 10, breezy 20,
+windy 25, very windy 35, strong or damaging 40, hurricane force 75. The last three set the windy flag.
 
 **`point`.** For `>f <index>` it is the index asked for when the forecast's point is within 1.5 km
 of it (some points share coordinates); a forecast from another point carries that point's own

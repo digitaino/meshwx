@@ -61,10 +61,11 @@ def test_header_rows_with_no_space_before_the_first_hour_parse():
 
 
 def test_lewistown_reads_both_tables():
-    """TFX 16:21Z: before "Sat 73/3 | Sun 67/35 | Mon 70/40 60% rain"."""
+    """TFX 16:21Z: before "Sat 73/3 | Sun 67/35 | Mon 70/40 60% rain". The
+    rain chance is the day's and the following night's (Thursday 5, night 50)."""
     lewistown = _point("PFMTFXMT", "Lewistown")
-    assert _days(lewistown) == [("Sat", 73, 39, 0), ("Sun", 59, 35, 0), ("Mon", 70, 41, 0), ("Tue", 58, 34, 5),
-                                ("Wed", 63, 40, 10), ("Thu", 67, 38, 5), ("Fri", 48, 46, 60)]
+    assert _days(lewistown) == [("Sat", 73, 39, 0), ("Sun", 59, 35, 0), ("Mon", 70, 41, 0), ("Tue", 58, 34, 10),
+                                ("Wed", 63, 40, 5), ("Thu", 67, 38, 50), ("Fri", 48, 46, 60)]
     six = [s for s in lewistown.slots if s.interval_hours == 6]
     assert [s.minmax_f for s in six if s.minmax_f is not None] == [41, 58, 34, 63, 40, 67, 38, 48]
     assert six[0].dt == datetime(2026, 10, 20, 6, 0, tzinfo=UTC)          # Tue 00 MDT

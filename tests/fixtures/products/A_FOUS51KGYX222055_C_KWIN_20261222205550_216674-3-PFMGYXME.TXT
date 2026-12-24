@@ -1,0 +1,51 @@
+FOUS51 KGYX 222055
+PFMGYX
+
+Point Forecast Matrices
+National Weather Service Gray ME
+355 PM EST Tue Dec 22 2026
+
+MEZ009-230900-
+Jackman-Somerset ME
+45.62N  70.25W Elev. 1443 ft
+355 PM EST Tue Dec 22 2026
+
+Date           12/22/26      Wed 12/23/26            Thu 12/24/26            Fri
+EST 3hrly     16 19 22 01 04 07 10 13 16 19 22 01 04 07 10 13 16 19 22 01 04 07
+UTC 3hrly     21 00 03 06 09 12 15 18 21 00 03 06 09 12 15 18 21 00 03 06 09 12
+
+Min/Max                      15          40          36          52          28
+Temp          23 21 17 16 19 22 27 34 35 36 37 40 42 44 45 47 51 52 51 46 33 33
+Dewpt         21 19 16 16 19 21 25 30 32 34 36 38 40 41 44 47 48 50 51 46 33 33
+RH            92 92 96100100 96 92 85 89 92 96 92 93 89 96100 89 93100100100100
+Wind dir      NW  N  N SE SE SE  S  S SE SE SE SE SE SE SE SE SE SE  S  S  W  W
+Wind spd       6  0  0  2  3  3  3  4  4  4  6  8  9 11 16 18 19 19 13  8  8  9
+Wind gust                                            21 35 37 37 37 32 25 23 19
+Clouds        SC SC SC B1 B2 OV B2 B1 B2 OV B2 B2 B2 OV OV OV OV OV OV OV OV OV
+PoP 12hr                      0           5          70         100         100
+QPF 12hr                      0           0        0.10        0.65        0.88
+Snow 12hr                 00-00       00-00       00-00                        
+Rain                                               C  D  D  D  D  D  D  D  D  D
+Snow                                                                          D
+Obvis                                    PF PF  F  F PF PF PF                  
+Wind chill    15                                                          26 25
+Min chill        14    15    14    17    31                                  25
+Flood                                                 A  A  A  A  A  A  A  A  A
+
+
+Date           12/25  Sat 12/26/26  Sun 12/27/26  Mon 12/28/26  Tue 12/29/26
+EST 6hrly     13 19   01 07 13 19   01 07 13 19   01 07 13 19   01 07 13 19
+UTC 6hrly     18 00   06 12 18 00   06 12 18 00   06 12 18 00   06 12 18 00
+
+Max/Min          33      24    35      29    38      30    37      25    31
+Temp          28 27   24 26 33 34   31 29 37 34   31 31 35 33   29 25 28 26
+Dewpt         25 21   19 22 27 27   27 28 32 31   30 30 33 31   27 24 25 22
+PWind dir         W       W     W      SW     W       N    NW      NW     W
+Wind char        GN      GN    GN      LT    LT      LT    GN      GN    GN
+Avg clouds    B2 B1   B1 B2 B1 B2   B1 B2 B2 B2   B2 B2 B2 B2   B2 B2 B2 B2
+PoP 12hr         80      20     0       5    10      40    60      50    30
+Frzg rain      D                                                           
+Rain           D                                            L    S         
+Snow           D       S                           S  C  C  L    C  C  C  S
+
+$$

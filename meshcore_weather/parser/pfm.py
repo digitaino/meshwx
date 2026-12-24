@@ -65,6 +65,10 @@ _ROW_PATTERNS = {
     "qpf12": re.compile(r"^\s*QPF\s*12hr" + _END, re.IGNORECASE),
     "snow12": re.compile(r"^\s*Snow\s*12hr" + _END, re.IGNORECASE),
     "rain": re.compile(r"^\s*Rain(\s+shwrs?)?" + _END, re.IGNORECASE),
+    # "Snow", "Snowshwrs", "Flurries"; the "Snow 12hr" amounts are the row above.
+    "snow": re.compile(r"^\s*(Snow(\s*shwrs?)?|Flurries)" + _END + r"(?!\s*\d+hr)", re.IGNORECASE),
+    "ice": re.compile(r"^\s*(Sleet|Frzn?g\s*(rain|drzl))" + _END, re.IGNORECASE),
+    "drizzle": re.compile(r"^\s*Drizzle" + _END, re.IGNORECASE),
     "tstm": re.compile(r"^\s*Tstms?" + _END, re.IGNORECASE),
     "obvis": re.compile(r"^\s*Obvis" + _END, re.IGNORECASE),
     "min_max": re.compile(r"^\s*(Min/Max|Max/Min)" + _END, re.IGNORECASE),
@@ -120,12 +124,16 @@ class PFMSlot:
     wind_dir: str = ""                # compass string (e.g. "SE")
     wind_spd_mph: int | None = None
     wind_gust_mph: int | None = None
-    cloud: str = ""                   # CL / FW / SC / B1 / B2 / OV
+    wind_char: str = ""               # LT / GN / BZ / ...: strongest wind of the 12 h ending here
+    cloud: str = ""                   # CL / FW / SC / BK / B1 / B2 / OV
     pop_pct: int | None = None        # 12hr PoP (sparse — only at 12hr boundaries)
     qpf_in: float | None = None       # 12hr QPF
-    rain: str = ""                    # C / L / S / D likelihood
+    rain: str = ""                    # S / C / L / O / D likelihood
+    snow: str = ""                    # the same, the strongest of Snow, Snowshwrs, Flurries
+    ice: str = ""                     # the same, of Sleet, Frzg rain, Frzg drzl
+    drizzle: str = ""
     tstm: str = ""
-    obvis: str = ""                   # obstruction code (PF / F / BS / ...)
+    obvis: str = ""                   # obstruction code (PF / F / F+ / BS / ...)
     minmax_f: int | None = None       # Min/Max (Max/Min) row value at this column:
                                       # the daytime max sits at the evening column,
                                       # the overnight min at the morning column
@@ -153,6 +161,20 @@ class PFMPoint:
     def local_hour(self, dt: datetime) -> int:
         """Return the local hour (0-23) of `dt`."""
         return (dt + timedelta(hours=self.tz_offset_hours)).hour
+
+    def half_day(self, dt: datetime) -> tuple[date, bool]:
+        """(day, is daytime) of the 12-hour period ending at `dt`, the column
+        of a 12-hourly value (PoP, wind class). A night belongs to the day it
+        follows.
+
+        The columns are fixed in UTC: 00Z ends the day and 12Z the night, in
+        Hawaii and Guam 06Z and 18Z. In local time they move with the zone (07
+        and 19 in Eastern, 04 and 16 in Pacific), so the period's middle
+        decides, not the column's local hour."""
+        middle = dt + timedelta(hours=self.tz_offset_hours - 6)
+        if 6 <= middle.hour < 18:
+            return middle.date(), True
+        return (middle - timedelta(hours=12)).date(), False
 
 
 # -- Column position helpers --------------------------------------------------
@@ -373,8 +395,8 @@ _GLUED_DATE_RE = re.compile(r"(Date\s{2,}(?:[A-Z][a-z]{2}\s+)?\d{2}/\d{2}(?:/\d{
 # column 14, preceded by a data token, means NWS (or the link) dropped a
 # newline: split there. Structure over luck.
 _ROW_LABELS = ("Date", "Min/Max", "Max/Min", "Temp", "Dewpt", "RH", "Wind dir", "Wind spd", "Wind gust",
-               "Clouds", "PoP 12hr", "QPF 12hr", "Snow 12hr", "Rain shwrs", "Rain", "Tstms", "Snow", "Sleet",
-               "FrzgRain", "Obvis", "Heat", "Max heat", "Wind chill", "Min chill", "PWind dir", "Wind char",
+               "Clouds", "PoP 12hr", "QPF 12hr", "Snow 12hr", "Rain shwrs", "Rain", "Tstms", "Snow", "Snowshwrs", "Flurries",
+               "Sleet", "Frzg rain", "Frzg drzl", "FrzgRain", "Drizzle", "Obvis", "Heat", "Max heat", "Wind chill", "Min chill", "PWind dir", "Wind char",
                "Avg clouds", "UTC 3hrly", "UTC 6hrly")
 _GLUED_ROW_RE = re.compile(
     r"(?<=[\w%/])\s*(?=(?:" + "|".join(re.escape(l) for l in _ROW_LABELS) + r"|[A-Z][A-Za-z]{2,3} [36]hrly)\s{2,})")
@@ -845,6 +867,17 @@ def _unglue_row(row: str, label_end: int, positions: list[int],
     return "".join(out)
 
 
+# Likelihood codes of the precipitation rows, weakest first: slight chance,
+# chance, likely, occasional, definite; for showers isolated, scattered,
+# numerous and EX (80 % or more); AR is "areas of" drizzle.
+_LIKELIHOOD = {"S": 1, "IS": 1, "C": 2, "SC": 2, "AR": 2, "L": 3, "NM": 3, "O": 4, "D": 5, "EX": 5}
+
+
+def _expected(code: str) -> bool:
+    """Whether a precipitation row's code is a chance (30 %) or more."""
+    return _LIKELIHOOD.get(code, 0) >= 2
+
+
 def _apply_row(kind: str, row: str, positions: list[int], slots: list[PFMSlot]) -> None:
     """Apply a data row's values to the matching slot fields."""
     values = [_extract_slot_value(row, pos) for pos in positions]
@@ -883,17 +916,20 @@ def _apply_row(kind: str, row: str, positions: list[int], slots: list[PFMSlot]) 
             f = _parse_float(val)
             if f is not None:
                 slot.qpf_in = f
-        elif kind == "rain":
-            slot.rain = val
-        elif kind == "tstm":
-            slot.tstm = val
+        elif kind in ("rain", "snow", "ice", "drizzle", "tstm"):
+            # Several rows feed one field ("Rain" and "Rain shwrs"): a slight
+            # chance in the later row must not replace a likely in the earlier.
+            if _LIKELIHOOD.get(val, 0) >= _LIKELIHOOD.get(getattr(slot, kind), 0):
+                setattr(slot, kind, val)
         elif kind == "obvis":
             slot.obvis = val
         elif kind in ("min_max", "max_min"):
             n = _parse_int(val)
             if n is not None:
                 slot.minmax_f = n
-        # snow12 and wind_char are not applied.
+        elif kind == "wind_char":
+            slot.wind_char = val
+        # snow12 is not applied.
 
 
 # -- Utilities ----------------------------------------------------------------
@@ -923,17 +959,31 @@ _SKY_FOG = 0x5
 _SKY_RAIN = 0x8
 _SKY_SNOW = 0x9
 _SKY_THUNDERSTORM = 0xA
+_SKY_DRIZZLE = 0xB
 
-# PFM cloud codes → sky nibble. CL=clear, FW=few, SC=scattered, B1/B2=broken,
+# PFM cloud codes → sky nibble. CL=clear, FW=few, SC=scattered, BK/B1/B2=broken,
 # OV=overcast. Source: NWS PFM format spec.
 _CLOUD_TO_SKY = {
     "CL": _SKY_CLEAR,
     "FW": _SKY_FEW,
     "SC": _SKY_SCATTERED,
+    "BK": _SKY_BROKEN,
     "B1": _SKY_BROKEN,
     "B2": _SKY_BROKEN,
     "OV": _SKY_OVERCAST,
 }
+
+# "Wind char" class → mph: the middle of the class's range of sustained wind,
+# rounded to the wire's 5 mph steps later. Ranges from the NWS "Point Forecast
+# Matrices User's Guide", item 21: LT light, under 8; GN gentle, 8-14; BZ
+# breezy, 15-20; WY windy, 21-30; VW very windy, 31-39; SD strong or damaging,
+# 40 or more (its lower bound). HF, hurricane force (74 or more), is not in
+# the guide.
+_WIND_CHAR_MPH = {"LT": 4, "GN": 11, "BZ": 18, "WY": 25, "VW": 35, "SD": 40, "HF": 74}
+
+# Obvis codes: fog (F+ dense, PF patchy, PF+ patchy dense) and ice.
+_FOG_CODES = ("F", "F+", "PF", "PF+")
+_ICE_CODES = ("IP", "ZR", "ZL")
 
 # 16-point compass → nibble (match wind_dir_to_nibble in meshwx.py)
 _COMPASS_TO_NIBBLE = {
@@ -950,23 +1000,36 @@ _COND_FOG = 0x04
 _COND_HIGH_WIND = 0x08
 _COND_FREEZING_RAIN = 0x10
 _COND_HEAVY_RAIN = 0x20
-_COND_HEAVY_SNOW = 0x40
+_COND_SNOW = 0x40          # goes out as the wintry flag, like freezing rain
+
+
+def _has_ice(slot: PFMSlot) -> bool:
+    """Sleet, freezing rain or freezing drizzle expected in the slot."""
+    return _expected(slot.ice) or slot.obvis in _ICE_CODES
+
+
+def _has_snow(slot: PFMSlot) -> bool:
+    """Snow, snow showers, flurries or blowing snow expected in the slot."""
+    return _expected(slot.snow) or slot.obvis == "BS"
 
 
 def _derive_sky_code(slot: PFMSlot) -> int:
     """Map a single slot's weather codes to a 4-bit sky nibble.
 
-    Precedence: thunderstorm > rain > snow > fog > cloud cover.
-    This way a "partly cloudy with thunderstorms" slot gets the TSTM
-    code which is the most actionable thing to display.
+    Precedence: thunderstorm > snow > ice > rain > drizzle > fog > cloud
+    cover, so the most actionable thing shows and rain never hides snow. Ice
+    has no code of its own: it goes as rain, and the wintry flag that always
+    comes with it makes clients show sleet.
     """
-    if slot.tstm and slot.tstm in ("C", "L", "D"):
+    if _expected(slot.tstm):
         return _SKY_THUNDERSTORM
-    if slot.rain and slot.rain in ("C", "L", "D"):
-        return _SKY_RAIN
-    if slot.obvis == "BS":
+    if _has_snow(slot):
         return _SKY_SNOW
-    if slot.obvis in ("F", "PF"):
+    if _has_ice(slot) or _expected(slot.rain):
+        return _SKY_RAIN
+    if _expected(slot.drizzle):
+        return _SKY_DRIZZLE
+    if slot.obvis in _FOG_CODES:
         return _SKY_FOG
     return _CLOUD_TO_SKY.get(slot.cloud, _SKY_CLEAR)
 
@@ -975,12 +1038,12 @@ def _derive_condition_flags(slots: list[PFMSlot]) -> int:
     """OR together condition flag bits from all slots in a period."""
     flags = 0
     for s in slots:
-        if s.tstm and s.tstm in ("C", "L", "D"):
+        if _expected(s.tstm):
             flags |= _COND_THUNDER
-        if s.obvis in ("F", "PF"):
+        if s.obvis in _FOG_CODES:
             flags |= _COND_FOG
         if s.obvis == "BS":
-            flags |= _COND_HEAVY_SNOW
+            flags |= _COND_SNOW
         # Heavy rain: PoP ≥ 70 AND rain likely/definite
         if s.pop_pct is not None and s.pop_pct >= 70 and s.rain in ("L", "D"):
             flags |= _COND_HEAVY_RAIN
@@ -994,8 +1057,8 @@ def _derive_condition_flags(slots: list[PFMSlot]) -> int:
         # Frost: low temp ≤ 36°F (overnight)
         if s.temp_f is not None and s.temp_f <= 36:
             flags |= _COND_FROST
-        # Freezing rain / sleet
-        if s.obvis in ("IP", "ZR", "ZL"):
+        # Sleet, freezing rain, freezing drizzle
+        if _has_ice(s):
             flags |= _COND_FREEZING_RAIN
     return flags
 
@@ -1006,7 +1069,7 @@ def _dominant_sky(slots: list[PFMSlot]) -> int:
         return _SKY_CLEAR
     codes = [_derive_sky_code(s) for s in slots]
     # Precedence — pick the highest-priority code that appears
-    for priority in (_SKY_THUNDERSTORM, _SKY_RAIN, _SKY_SNOW, _SKY_FOG,
+    for priority in (_SKY_THUNDERSTORM, _SKY_SNOW, _SKY_RAIN, _SKY_DRIZZLE, _SKY_FOG,
                      _SKY_OVERCAST, _SKY_BROKEN, _SKY_SCATTERED, _SKY_FEW, _SKY_CLEAR):
         if priority in codes:
             return priority
@@ -1028,8 +1091,11 @@ def _avg_wind_speed_5mph(slots: list[PFMSlot]) -> int:
     speeds = [s.wind_spd_mph for s in slots if s.wind_spd_mph is not None]
     if not speeds:
         return 0
-    avg = sum(speeds) / len(speeds)
-    return max(0, min(15, int(round(avg / 5))))
+    return _to_5mph(sum(speeds) / len(speeds))
+
+
+def _to_5mph(mph: float) -> int:
+    return max(0, min(15, int(round(mph / 5))))
 
 
 @dataclass
@@ -1080,10 +1146,15 @@ def downsample_to_daily(
                       (the night that follows this day) when present, else
                       min Temp across nighttime slots
       sky_code      = most severe weather condition during daytime
-      precip_pct    = max 12hr PoP value that falls inside the day
+      precip_pct    = max 12hr PoP of the day and the night that follows it,
+                      the night whose low is shown
       wind_dir_nibble = most common direction during daytime
-      wind_speed_5mph = average sustained wind speed during daytime
-      condition_flags = OR of flags from all slots in the day
+      wind_speed_5mph = average sustained wind speed during daytime; where the
+                      product gives a wind class for the day instead (the
+                      6-hourly table), direction and speed come from that
+      condition_flags = OR of flags from all slots in the day; falling snow
+                      counts during daytime only, the wind classes for the
+                      day and the night that follows
 
     Invariant: for every returned period, `high_f >= low_f`.
     """
@@ -1100,6 +1171,11 @@ def downsample_to_daily(
     # from the first day with enough data, so we don't have gaps in the
     # middle of the series.
     sorted_dates = sorted(by_local_date.keys())
+
+    # The 12-hourly columns by the period they describe.
+    by_half_day: dict[tuple[date, bool], list[PFMSlot]] = defaultdict(list)
+    for s in point.slots:
+        by_half_day[point.half_day(s.dt)].append(s)
 
     def row_max(d: date) -> list[int]:
         """The Min/Max row's daytime value(s) for day d (the evening column)."""
@@ -1162,13 +1238,25 @@ def downsample_to_daily(
         sky_code = _dominant_sky(sky_src)
         wind_dir_nibble = _dominant_wind_dir(sky_src)
         wind_speed_5mph = _avg_wind_speed_5mph(sky_src)
+        day_and_night = by_half_day[(d, True)] + by_half_day[(d, False)]
+        classed = [s for s in by_half_day[(d, True)] if s.wind_char in _WIND_CHAR_MPH]
+        if classed:
+            wind_speed_5mph = _to_5mph(max(_WIND_CHAR_MPH[s.wind_char] for s in classed))
+            if any(s.wind_dir for s in classed):
+                wind_dir_nibble = _dominant_wind_dir(classed)
 
-        # Max PoP 12hr across any slot that has one
-        pops = [s.pop_pct for s in day_slots if s.pop_pct is not None]
+        pops = [s.pop_pct for s in day_and_night if s.pop_pct is not None]
         precip_pct = max(pops) if pops else 0
 
         # Condition flags aggregated over the whole day
         flags = _derive_condition_flags(day_slots)
+        # Snow counts from the slots of the sky code, so snow at night alone
+        # does not make a client show a dry day as sleet. The flag is needed
+        # beside the code: clients let the fog flag override a snow code.
+        if any(_has_snow(s) for s in sky_src):
+            flags |= _COND_SNOW
+        if any(_WIND_CHAR_MPH.get(s.wind_char, 0) >= 30 for s in day_and_night):
+            flags |= _COND_HIGH_WIND
 
         periods.append(
             DailyPeriod(

@@ -217,7 +217,9 @@ def forecast(loc: dict, fc: Forecast | None, days: int = 5) -> str:
         if p.get("precip_pct", 0) >= 20:
             seg += f" {p['precip_pct']}%"
         sky = p.get("sky_code", 0)
-        if sky >= 8:
+        if p.get("condition_flags", 0) & 0x10 and sky not in (9, 10):
+            seg += " ice"                 # sleet or freezing rain: never just "rain"
+        elif sky >= 8:
             seg += f" {_SKY.get(sky, '')}"
         parts.append(seg)
     head = f"{place_label(loc)} ({fc.point_name.split('-')[0].strip()} {fc.distance_km:.0f}km{issued}):"
