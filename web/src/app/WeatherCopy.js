@@ -20,7 +20,6 @@ import {
   WeatherRadarRefusal,
   WeatherRadarSummary,
   WeatherTrafficSummary,
-  WeatherUpdatePlan,
 } from '../screen/index.js'
 import { WeatherRequest } from '../weather/index.js'
 import { WeatherFormatting } from './WeatherFormatting.js'
@@ -96,7 +95,11 @@ export const WeatherCopy = Object.freeze({
 
   // MARK: - Alert status line (§7.4)
 
-  alertStatus(status, { source, place = null, areaName = null, now, timeZone, locale }) {
+  /**
+   * `botName` is `(botID) => name`: the line about missed messages names the bot that missed them,
+   * which may not be the page's `source`.
+   */
+  alertStatus(status, { source, botName = () => null, place = null, areaName = null, now, timeZone, locale }) {
     const time = (date) => WeatherFormatting.clockTime(date, { now, timeZone, locale })
     const placeName = place == null ? '' : WeatherFormatting.placeName(place.label)
     const sourceStart = WeatherFormatting.sentenceStart(source)
@@ -118,7 +121,7 @@ export const WeatherCopy = Object.freeze({
           caption: WeatherCopy.requestBlocked('radioOffline', { source }),
         })
       case 'missedMessages':
-        return line(t('weather.alertStatus.missedMessages', source), {
+        return line(t('weather.alertStatus.missedMessages', botName(status.botID) ?? source), {
           action: WeatherAlertStatusLineAction.askForAlerts,
         })
       case 'listOld':
@@ -663,10 +666,35 @@ export const WeatherCopy = Object.freeze({
 
   /**
    * "Asking WX-AUS for: alert list, readings" — every tap says what it will spend airtime on
-   * before it spends it.
+   * before it spends it. Each step is named from its request, in send order, each name once.
    */
-  updateAsks(plan, { source }) {
-    return t('weather.update.asks', source, WeatherUpdatePlan.items(plan).map(WeatherCopy.itemName).join(', '))
+  updateAsks(plan, { source, tables = MeshWXTables.shared }) {
+    const names = new Set(plan.steps.map((step) => WeatherCopy.stepName(step, { tables })))
+    return t('weather.update.asks', source, [...names].join(', '))
+  },
+
+  /**
+   * "Tornado Warning" for one warning asked for by identity, "Alerts for Travis County" for one
+   * area's, the item's own name for everything else.
+   */
+  stepName(step, { tables = MeshWXTables.shared } = {}) {
+    if (step.item !== 'alerts') return WeatherCopy.itemName(step.item)
+    switch (step.request.kind) {
+      case 'warning': {
+        const parsed = WeatherAlertRequests.identity({ from: step.request.identity, tables })
+        return parsed == null
+          ? WeatherCopy.itemName(step.item)
+          : WeatherFormatting.eventName(parsed.event, { tables })
+      }
+      case 'warningsTouching': {
+        const ugc = step.request.ugc
+        const county = tables.county(ugc)?.name
+        const area = county != null ? t('weather.area.county', county) : tables.zone(ugc)?.name ?? ugc
+        return t('weather.requestName.areaWarnings', area)
+      }
+      default:
+        return WeatherCopy.itemName(step.item)
+    }
   },
 
   itemName(item) {

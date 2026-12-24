@@ -303,6 +303,7 @@ export const WeatherScreenSnapshot = Object.freeze({
         sessionStartedAt: inputs.session.startedAt ?? null,
         tables,
         now,
+        sourceBotID: source?.botID ?? null,
       }),
       // The station the Now card names leads the list its own link opens.
       readings: WeatherStations.ordered(readings, { leading: WeatherPrimaryStation.index(primaryStation) }),
@@ -611,14 +612,10 @@ function makeScreenPlan({
   const isJustReceived = (receivedAt) =>
     receivedAt != null && (now - receivedAt) / 1000 < WeatherService.recentAnswerWindow
 
-  // Alerts. A gap, a warning the list named that never arrived, or an upgrade whose replacement
-  // never came is outstanding whatever the list's age, and the five-minute rule never holds it
-  // back: what was missed came after the answer that was received (§3.1 R-3).
-  const outstanding =
-    sourceState != null &&
-    (sourceState.needsDigest ||
-      (sourceState.missingFromDigest ?? []).length > 0 ||
-      Object.keys(sourceState.pendingUpgrades ?? {}).length > 0)
+  // Alerts. A gap, a warning the list named that still counts as missing, or an upgrade whose
+  // replacement never came is outstanding whatever the list's age, and the five-minute rule never
+  // holds it back: what was received did not settle it (§3.1 R-3).
+  const outstanding = sourceState != null && WeatherAlertStatus.hasMissedMessages(sourceState, { at: now })
   if (sourceState != null && outstanding) {
     step(
       WeatherUpdatePlanItem.alerts,
@@ -628,6 +625,7 @@ function makeScreenPlan({
         placeOffice,
         notAvailable,
         tables,
+        now,
       }),
     )
   } else if (sourceState?.digest != null) {

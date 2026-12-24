@@ -195,3 +195,19 @@ screen that imports `src/radio`, for the preset table, the firmware's ranges,
 the heard-event tally and the name of an error code. Rules and names only:
 a screen never holds a session or builds a packet, and every byte it causes
 goes through `RadioConnection`.
+
+## 10. Deviations in behaviour
+
+Where the web client does something the iOS app does not, by decision:
+
+- **The bridge's replay.** A page load has the bot's debug bridge send its last 200 datagrams again,
+  while the saved state recognises the last 16 messages as copies. `BridgeFeedPosition`
+  (`src/link/`, storage key `meshwx.bridge.position`) keeps the cursor and time of the last frame
+  delivered, and `RemoteBotWeatherTransport` drops a replayed frame at or before both. With a state
+  and no position, the time the bot was last heard less two minutes stands in for it. Connecting a
+  radio or the recorded data forgets the position. The iOS bridge has no such rule.
+- **The missed-messages line has no time limit.** `WeatherAlertStatus.gapBot` counts a bot's missed
+  messages however long ago the bot was heard. On iOS they count while the bot was heard live in
+  the last three hours.
+- **The debug log.** What Swift writes to its logger (`WeatherNumberingLog`), `WeatherService` hands
+  to its `log` option, which `src/app/main.js` sends to the console and the dev server.

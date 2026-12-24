@@ -35,12 +35,15 @@ const other = {
  * suite goes out as the DM of §14 and the assertions on `transport.sent` still read the send
  * they were written for. The channel path has its own section in `WeatherServiceTests`.
  */
-async function makeHarness() {
-  const transport = await F.makeTransport({ channelRequestsSupported: false })
-  const clock = new F.WeatherTestClock()
+async function makeHarness({
+  channelRequests = false, store = new InMemoryWeatherStateStore(), clock = new F.WeatherTestClock()
+} = {}) {
+  const transport = await F.makeTransport({ channelRequestsSupported: channelRequests })
+  const log = []
   const service = new WeatherService({
     transport,
-    store: new InMemoryWeatherStateStore(),
+    store,
+    log: (line) => log.push(line),
     now: () => clock.now,
     stationIndex: (icao) => (icao === 'KAUS' ? 202 : null),
     tables,
@@ -48,7 +51,7 @@ async function makeHarness() {
     clearTimeout: (id) => clock.clearTimeout(id),
     decode: F.fixtureDecode
   })
-  return { transport, clock, service, events: F.collectEvents(service) }
+  return { transport, clock, store, service, log, events: F.collectEvents(service) }
 }
 
 describe('WeatherService answers', () => {
@@ -96,7 +99,7 @@ describe('WeatherService answers', () => {
     await h.service.ingest(
       F.forecast({ seq: 2, point: 102, issuedMinutes: F.t0Minutes - 30, bot: 0x0102 })
     )
-    await h.service.ingest(F.digest({ seq: 3, nowMinutes: F.t0Minutes - 2, entries: [] }))
+    await h.service.ingest(F.digest({ seq: 2, nowMinutes: F.t0Minutes - 2, entries: [] }))
     await h.clock.advance(60)
 
     assert.equal(await h.service.send(WeatherRequest.observations, { to: F.bot }), null)
@@ -886,5 +889,295 @@ describe('WeatherService answers', () => {
     )
     assert.equal(state.texts['2'].request, null)
     assert.equal(state.texts['3'].request, null)
+  })
+})
+
+// What the answer to this phone's own `>d` or bare `>w` clears (spec §17.2), all through `send`
+// and `ingest`, over a radio that floods Request datagrams.
+describe("WeatherService: the answer to this phone's own request for a list", () => {
+  const otherID = 0x0102
+  const observations = (seq, bot = F.botID) => F.observations({ seq, stations: [[202, 88], [860, 84]], bot })
+  /** A list built now, cut to the minute as the bot cuts it. */
+  const listNow = (h, seq, { bot = F.botID, entries = [], builtSecondsAgo = 0 } = {}) => F.digest({
+    seq, bot, entries, nowMinutes: Math.floor((h.clock.now / 1000 - builtSecondsAgo) / 60)
+  })
+  const needsDigest = async (h, bot = F.botID) => (await h.service.state({ for: bot })).needsDigest
+  /** Seq 2 is lost, and `observations` 3 reveals it. */
+  const openGap = async (h, bot = F.botID) => {
+    await h.service.ingest(observations(1, bot))
+    await h.service.ingest(observations(3, bot))
+    assert.equal(await needsDigest(h, bot), true)
+  }
+  const harness = (options) => makeHarness({ channelRequests: true, ...options })
+
+  it('asking for the list straight after a gap clears it', async () => {
+    for (const channelRequests of [true, false]) {
+      const h = await harness({ channelRequests })
+      await openGap(h)
+      await h.clock.advance(5)
+      await h.service.send(WeatherRequest.digest, { to: F.bot })
+      await h.clock.advance(3)
+      await h.service.ingest(listNow(h, 4))
+      const state = await h.service.state({ for: F.botID })
+      assert.equal(state.needsDigest, false)
+      assert.equal(state.gapDetectedAt, null)
+      assert.match(h.log.at(-1), /gap cleared by the list .*: it answers this phone's request$/)
+    }
+  })
+
+  it('a gap noticed between the request and its answer stays', async () => {
+    const h = await harness()
+    await openGap(h)
+    await h.clock.advance(5)
+    await h.service.send(WeatherRequest.digest, { to: F.bot })
+    await h.clock.advance(1)
+    await h.service.ingest(observations(5))
+    await h.clock.advance(2)
+    await h.service.ingest(listNow(h, 6))
+    assert.equal(await needsDigest(h), true)
+  })
+
+  it('the answer to the automatic resend clears what was noticed before the first send', async () => {
+    const h = await harness()
+    await openGap(h)
+    await h.clock.advance(5)
+    await h.service.send(WeatherRequest.digest, { to: F.bot })
+    await h.clock.advance(12)
+    assert.equal(h.transport.channelSent.length, 2)
+    await h.service.ingest(listNow(h, 4))
+    assert.equal(await needsDigest(h), false)
+
+    const later = await harness()
+    await openGap(later)
+    await later.clock.advance(5)
+    await later.service.send(WeatherRequest.digest, { to: F.bot })
+    await later.clock.advance(4)
+    await later.service.ingest(observations(5))
+    await later.clock.advance(8)
+    assert.equal(later.transport.channelSent.length, 2)
+    await later.service.ingest(listNow(later, 6))
+    assert.equal(await needsDigest(later), true, 'noticed between the two sends')
+  })
+
+  it('the automatic resend moves how long the request waits for its list', async () => {
+    const h = await harness()
+    await openGap(h)
+    await h.service.send(WeatherRequest.activeWarnings, { to: F.bot })
+    await h.clock.advance(12)
+    assert.equal(h.transport.channelSent.length, 2)
+    await h.service.ingest(F.warning({ seq: 4, identity: F.svw42 }))
+    // 125 seconds after the first send, 115 after the resend. Built 65 seconds after the gap, so
+    // the two-minute rule alone would keep it.
+    await h.clock.advance(113)
+    await h.service.ingest(listNow(h, 5, { entries: [[F.svw42, 45]], builtSecondsAgo: 60 }))
+    assert.equal(await needsDigest(h), false)
+    assert.match(h.log.at(-1), /: it answers this phone's request$/)
+  })
+
+  it('a list that was not asked for keeps the two-minute rule', async () => {
+    const h = await harness()
+    await openGap(h)
+    await h.clock.advance(60)
+    await h.service.ingest(listNow(h, 4))
+    assert.equal(await needsDigest(h), true)
+    await h.clock.advance(120)
+    await h.service.ingest(listNow(h, 5))
+    assert.equal(await needsDigest(h), false)
+  })
+
+  it("another bot's list clears nothing here", async () => {
+    const h = await harness()
+    await openGap(h)
+    await openGap(h, otherID)
+    await h.service.send(WeatherRequest.digest, { to: F.bot })
+    await h.clock.advance(2)
+    await h.service.ingest(listNow(h, 4, { bot: otherID }))
+    assert.equal(await needsDigest(h), true)
+    assert.equal(await needsDigest(h, otherID), true, 'and it was not asked')
+    await h.clock.advance(1)
+    await h.service.ingest(listNow(h, 4))
+    assert.equal(await needsDigest(h), false)
+  })
+
+  it("a request to a second bot clears only that bot's gap", async () => {
+    const h = await harness()
+    await openGap(h)
+    await openGap(h, otherID)
+    await h.service.send(WeatherRequest.digest, { to: F.bot })
+    await h.clock.advance(20)
+    assert.equal(F.settlements(h.events).at(-1)[1].kind, 'timedOut')
+    await h.service.send(WeatherRequest.digest, { to: other })
+    await h.clock.advance(2)
+    await h.service.ingest(listNow(h, 4, { bot: otherID }))
+    assert.equal(await needsDigest(h, otherID), false)
+    assert.equal(await needsDigest(h), true)
+    await h.clock.advance(2)
+    await h.service.ingest(listNow(h, 4))
+    assert.equal(await needsDigest(h), true, 'the request to it had ended')
+  })
+
+  it('a bare warnings request clears the gap with the list that ends its answer', async () => {
+    const h = await harness()
+    await openGap(h)
+    await h.clock.advance(5)
+    await h.service.send(WeatherRequest.activeWarnings, { to: F.bot })
+    await h.clock.advance(2)
+    await h.service.ingest(F.warning({ seq: 4, identity: F.svw42 }))
+    assert.equal(F.settlements(h.events).at(-1)[1].kind, 'answered')
+    assert.equal(await needsDigest(h), true)
+    await h.clock.advance(2)
+    await h.service.ingest(listNow(h, 5, { entries: [[F.svw42, 45]] }))
+    assert.equal(await needsDigest(h), false)
+
+    const lossy = await harness()
+    await openGap(lossy)
+    await lossy.clock.advance(5)
+    await lossy.service.send(WeatherRequest.activeWarnings, { to: F.bot })
+    await lossy.clock.advance(2)
+    await lossy.service.ingest(F.warning({ seq: 4, identity: F.svw42 }))
+    await lossy.clock.advance(4)
+    await lossy.service.ingest(listNow(lossy, 6, { entries: [[F.svw42, 45], [F.svw43, 45]] }))
+    assert.equal(await needsDigest(lossy), true, 'the second warning of the answer was lost')
+  })
+
+  it('a request for one warning or one area never makes a list its answer', async () => {
+    for (const request of [
+      WeatherRequest.warning({ identity: 'SV.W.EWX.42' }), WeatherRequest.warningsTouching({ ugc: 'TXC453' })
+    ]) {
+      const h = await harness()
+      await openGap(h)
+      await h.service.send(request, { to: F.bot })
+      await h.clock.advance(3)
+      await h.service.ingest(listNow(h, 4))
+      assert.equal(await needsDigest(h), true)
+    }
+  })
+
+  it("a list drained from the radio's queue is not this phone's answer", async () => {
+    const h = await harness()
+    await openGap(h)
+    await h.clock.advance(5)
+    await h.service.send(WeatherRequest.digest, { to: F.bot })
+    await h.clock.advance(1)
+    await h.service.ingest(listNow(h, 4), { isBacklog: true })
+    assert.equal(await needsDigest(h), true)
+    await h.clock.advance(1)
+    await h.service.ingest(listNow(h, 5))
+    assert.equal(await needsDigest(h), false)
+  })
+
+  it('an older list does not use up the request', async () => {
+    const h = await harness()
+    await h.service.ingest(listNow(h, 0))
+    await openGap(h)
+    await h.clock.advance(5)
+    await h.service.send(WeatherRequest.digest, { to: F.bot })
+    await h.clock.advance(1)
+    const older = await h.service.ingest(listNow(h, 4, { builtSecondsAgo: 120 }))
+    assert.deepStrictEqual(older.map((change) => change.kind), ['digestIgnoredOlder'])
+    assert.equal(await needsDigest(h), true)
+    await h.clock.advance(2)
+    await h.service.ingest(listNow(h, 5))
+    assert.equal(await needsDigest(h), false)
+  })
+
+  it('a refused or unanswered request leaves later lists to the two-minute rule', async () => {
+    const endings = {
+      refused: (h) => h.service.ingest(F.notAvailable({ seq: 4, letter: 'd', reason: 0 })),
+      unanswered: (h) => h.clock.advance(20),
+      disconnected: (h) => h.service.stopEventMonitoring()
+    }
+    for (const [name, end] of Object.entries(endings)) {
+      const h = await harness()
+      await openGap(h)
+      await h.service.send(WeatherRequest.digest, { to: F.bot })
+      await h.clock.advance(1)
+      await end(h)
+      assert.equal(h.service.pendingRequests().length, 0, name)
+      await h.service.ingest(listNow(h, name === 'refused' ? 5 : 4))
+      assert.equal(await needsDigest(h), true, name)
+    }
+
+    // Nothing reached the air at all.
+    const h = await harness()
+    await openGap(h)
+    h.transport.setFailNextSend(true)
+    await assert.rejects(() => h.service.send(WeatherRequest.digest, { to: F.bot }))
+    await h.service.ingest(listNow(h, 4))
+    assert.equal(await needsDigest(h), true)
+  })
+
+  it('after a relaunch the answer falls back to the two-minute rule', async () => {
+    const h = await harness()
+    await openGap(h)
+    await h.clock.advance(5)
+    await h.service.send(WeatherRequest.digest, { to: F.bot })
+
+    const relaunched = await harness({ store: h.store, clock: h.clock })
+    const loaded = await relaunched.service.state({ for: F.botID })
+    assert.equal(loaded.needsDigest, true)
+    assert.equal(loaded.gapDetectedAt, F.t0)
+    await h.clock.advance(2)
+    await relaunched.service.ingest(listNow(h, 4))
+    assert.equal(await needsDigest(relaunched), true)
+  })
+
+  it('two list requests in flight are answered in order', async () => {
+    const h = await harness()
+    await h.service.ingest(observations(1))
+    await h.service.send(WeatherRequest.digest, { to: F.bot })
+    await h.clock.advance(1)
+    await h.service.ingest(observations(3))
+    await h.clock.advance(5)
+    await h.service.send(WeatherRequest.activeWarnings, { to: F.bot })
+    await h.clock.advance(1)
+    await h.service.ingest(listNow(h, 4))
+    assert.equal(await needsDigest(h), true, 'the gap came after the request this list answers')
+    await h.clock.advance(1)
+    await h.service.ingest(listNow(h, 5))
+    assert.equal(await needsDigest(h), false)
+  })
+
+  it('a second tap is sent while a gap is outstanding, and not once it is cleared', async () => {
+    const h = await harness()
+    await h.service.ingest(observations(1))
+    await h.service.ingest(listNow(h, 3))
+    assert.equal(await needsDigest(h), true, 'the list reveals the gap itself')
+    await h.clock.advance(6)
+    assert.notEqual(await h.service.send(WeatherRequest.digest, { to: F.bot }), null)
+    await h.clock.advance(2)
+    await h.service.ingest(listNow(h, 4))
+    assert.equal(await needsDigest(h), false)
+    await h.clock.advance(6)
+    assert.equal(await h.service.send(WeatherRequest.digest, { to: F.bot }), null)
+    assert.equal(F.settlements(h.events).at(-1)[1].kind, 'alreadyReceived')
+  })
+
+  it('a second tap is sent after a list that may have been cut', async () => {
+    const h = await harness()
+    await openGap(h)
+    await h.service.send(WeatherRequest.digest, { to: F.bot })
+    await h.clock.advance(2)
+    const entries = Array.from({ length: 24 }, (_, index) => [{ event: 3, office: 35, etn: 100 + index }, 60])
+    await h.service.ingest(listNow(h, 4, { entries }))
+    assert.equal(await needsDigest(h), true)
+    await h.clock.advance(6)
+    // By identity: the 24 missing warnings do not send this one, the gap does.
+    await h.service.ingest(F.warning({ seq: 5, identity: F.svw42 }))
+    assert.notEqual(
+      await h.service.send(WeatherRequest.warning({ identity: 'SV.W.EWX.42' }), { to: F.bot }), null
+    )
+  })
+
+  it('a listed warning that has ended does not let a second tap out', async () => {
+    const h = await harness()
+    await h.service.ingest(listNow(h, 1, { entries: [[F.svw42, 1]] }))
+    await h.clock.advance(50)
+    assert.notEqual(await h.service.send(WeatherRequest.digest, { to: F.bot }), null, 'still in force')
+    await h.clock.advance(20)
+    // Heard live after the warning's end time.
+    await h.service.ingest(observations(2))
+    assert.deepStrictEqual((await h.service.state({ for: F.botID })).missingFromDigest, [F.svw42])
+    assert.equal(await h.service.send(WeatherRequest.digest, { to: F.bot }), null)
   })
 })

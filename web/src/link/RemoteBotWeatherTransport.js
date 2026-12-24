@@ -41,8 +41,14 @@ export class RemoteBotWeatherTransport {
    *   spacing is keyed on it
    * @param {typeof fetch} [options.fetch]
    * @param {(message: string) => void} [options.log]
+   * @param {object} [options.feedPosition] what was received on earlier connections
+   *   (`BridgeFeedPosition`): `resume(botID)` resolves to `{ cursor, ts }` or null, `note` takes
+   *   `{ botID, cursor, ts }` for each frame delivered
    */
-  constructor({ baseURL = '', clientID = 'web', fetch: fetchFn, log } = {}) {
+  constructor({
+    baseURL = '', clientID = 'web', fetch: fetchFn, log,
+    feedPosition = { resume: async () => null, note: () => {} },
+  } = {}) {
     this.baseURL = baseURL.replace(/\/$/, '')
     this.clientID = clientID
     this.fetch = fetchFn ?? ((...a) => globalThis.fetch(...a))
@@ -50,7 +56,16 @@ export class RemoteBotWeatherTransport {
     this.datagramListeners = new Set()
     this.acknowledgementListeners = new Set()
     this.linkListeners = new Set()
+    this.feedPosition = feedPosition
     this.cursor = null
+    /** Up to where this connection's replay was already received, `{ cursor, ts }`, or null. */
+    this.resume = null
+    /** Replayed frames dropped since the last one was logged. */
+    this.skipped = 0
+    /** The newest cursor when `/api/bridge/info` last answered. */
+    this.infoCursor = null
+    /** The `/api/bridge/info` read in progress, shared by everybody who asks meanwhile. */
+    this.fetchingLink = null
     this.link = null
     this.reader = null          // AbortController of the running feed
     this.ackCounter = 0
@@ -138,9 +153,12 @@ export class RemoteBotWeatherTransport {
     return true
   }
 
-  async #fetchLink() {
-    if (this.fetchingLink) return this.link
-    this.fetchingLink = true
+  #fetchLink() {
+    this.fetchingLink ??= this.#readLink().finally(() => { this.fetchingLink = null })
+    return this.fetchingLink
+  }
+
+  async #readLink() {
     try {
       const response = await this.fetch(`${this.baseURL}/api/bridge/info`, {
         headers: { 'x-bridge-client': this.clientID },
@@ -149,12 +167,11 @@ export class RemoteBotWeatherTransport {
       const body = await response.json()
       const bot = RemoteBotWeatherTransport.bot(body)
       if (bot) this.link = { kind: 'up', bot }
+      this.infoCursor = Number.isInteger(body?.cursor) ? body.cursor : null
       return this.link
     } catch (error) {
       this.log(`bridge info: ${error.message}`)
       return this.link
-    } finally {
-      this.fetchingLink = false
     }
   }
 
@@ -212,7 +229,10 @@ export class RemoteBotWeatherTransport {
     // Who the feed belongs to, re-read on every connect: a bridge restarted against another bot
     // would otherwise keep the name the tool learned at the first one.
     this.link = null
+    this.infoCursor = null
     await this.#fetchLink()
+    this.resume = await this.#resumePosition()
+    this.skipped = 0
     this.#setFeedOpen(true)
 
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
@@ -235,9 +255,32 @@ export class RemoteBotWeatherTransport {
     }
   }
 
+  /**
+   * Where the replay stops being news. A page load asks for the bridge's whole ring, and most of
+   * it was received before the page was closed.
+   */
+  async #resumePosition() {
+    if (this.link?.bot == null) return null
+    const resume = await this.feedPosition.resume(WeatherBot.botID(this.link.bot))
+    if (resume == null) return null
+    const cursor = resume.cursor ?? this.infoCursor
+    return cursor == null ? null : { cursor, ts: resume.ts }
+  }
+
   #deliver(frame) {
     if (typeof frame.hex !== 'string' || frame.hex.length % 2) return
     if (Number.isInteger(frame.cursor)) this.cursor = frame.cursor
+    const isPlaced = Number.isFinite(frame.ts) && Number.isInteger(frame.cursor)
+    // Both must be behind the position: the bridge counts cursors from 1 again after the bot
+    // restarts, and a low cursor with a later time is a new frame.
+    if (isPlaced && this.resume != null && frame.ts <= this.resume.ts && frame.cursor <= this.resume.cursor) {
+      this.skipped += 1
+      return
+    }
+    if (this.skipped > 0) {
+      this.log(`bridge feed: skipped ${this.skipped} datagram(s) already received`)
+      this.skipped = 0
+    }
     const data = new Uint8Array((frame.hex.match(/../g) ?? []).map((b) => parseInt(b, 16)))
     const datagram = {
       channelIndex: RemoteBotWeatherTransport.channelIndex,
@@ -247,5 +290,8 @@ export class RemoteBotWeatherTransport {
       snr: RemoteBotWeatherTransport.syntheticSNR,
     }
     for (const fn of this.datagramListeners) fn(datagram)
+    if (isPlaced && this.link?.bot != null) {
+      this.feedPosition.note({ botID: WeatherBot.botID(this.link.bot), cursor: frame.cursor, ts: frame.ts })
+    }
   }
 }

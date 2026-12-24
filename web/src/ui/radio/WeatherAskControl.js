@@ -27,16 +27,22 @@ function isDisabled(status) {
 }
 
 /**
- * `AskButton({ app, page, title, request, showsFootnotes, showsBlockReason })`.
+ * `AskButton({ app, page, title, request, showsFootnotes, showsBlockReason, botID })`.
  *
  * `showsBlockReason` is false on a screen that already says once why nothing can be asked: the
  * button then stays, disabled, with the reason in its accessibility value, which is the same fact
  * without the third telling (docs/MESHWX_UI.md §3.1 U-24).
+ *
+ * `botID` is the bot the request goes to when that is not the page's source: the one the sentence
+ * above the button names.
  */
-export function AskButton({ app, page, title, request, showsFootnotes = false, showsBlockReason = true, key = null }) {
+export function AskButton({
+  app, page, title, request, showsFootnotes = false, showsBlockReason = true, key = null, botID = null,
+}) {
   const model = app.model
   const status = model?.status?.({ for: request }) ?? null
-  const text = model?.statusText?.({ for: request, source: page?.sourceName }) ?? null
+  const source = botID == null ? page?.sourceName : model?.botName?.(botID)
+  const text = model?.statusText?.({ for: request, source }) ?? null
   const words = copy(app, page)
 
   if (isBlocked(status) && showsBlockReason) {
@@ -58,7 +64,7 @@ export function AskButton({ app, page, title, request, showsFootnotes = false, s
       disabled: isDisabled(status) || model?.send == null,
       'aria-describedby': null,
       'aria-label': text ? `${title}. ${text}` : null,
-      onclick: () => { Promise.resolve(model.send(request)).catch(() => {}) },
+      onclick: () => { Promise.resolve(model.send(request, { to: botID })).catch(() => {}) },
     }, pending ? Spinner() : null, h('span', null, title)),
     text != null && !isBlocked(status) ? h('p', { class: 'line', 'aria-hidden': 'true' }, text) : null,
     showsFootnotes ? AskFootnotes({ app, page }) : null)

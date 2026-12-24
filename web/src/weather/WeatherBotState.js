@@ -535,13 +535,15 @@ export const WeatherBotState = {
        */
       lastLiveHeardAt: null,
       /**
-       * Set on a `seq` gap or an out-of-order message; cleared only by a digest built after the
-       * gap was seen — the cue that `>d` would help and that "no alerts" cannot be claimed.
+       * Set on a `seq` gap, a restart or an out-of-order message: the cue that `>d` would help and
+       * that "no alerts" cannot be claimed. Cleared by a digest built more than two minutes after
+       * the gap was noticed, or by the live answer to this phone's own request for a list sent
+       * after it (`WeatherListAsks`); never by a digest that may have been cut (spec §17.2).
        */
       needsDigest: false,
       /**
-       * Phone time the outstanding gap was detected, so a digest built before it — delivered
-       * late, or drained from the radio's queue — does not clear it.
+       * Phone time the newest outstanding gap was noticed, so a digest nobody here asked for that
+       * was built before it (delivered late, or drained from the radio's queue) does not clear it.
        */
       gapDetectedAt: null,
       warnings: {},
@@ -689,6 +691,30 @@ export const WeatherBotState = {
         if (lhsExpires !== rhsExpires) return lhsExpires - rhsExpires
         return lhs.warning.etn - rhs.warning.etn
       })
+  },
+
+  /**
+   * The warnings the last digest named that still count as missing at `at`, in stored order.
+   *
+   * One stops counting once the end time the digest gave it has passed and the bot has been heard
+   * live at or after that time. An extended warning is sent as a new message, and when that is
+   * lost the phone learns of the loss from the next message it hears: until then the warning may
+   * be in force past the end time known here. An identity with no entry in the held digest counts.
+   */
+  missingWarnings(state, { at }) {
+    const missing = state.missingFromDigest ?? []
+    if (missing.length === 0) return []
+    const ends = new Map()
+    for (const entry of state.digest?.digest?.entries ?? []) {
+      const key = identityKey(entry)
+      ends.set(key, Math.max(ends.get(key) ?? entry.expires_min, entry.expires_min))
+    }
+    return missing.filter((identity) => {
+      const minutes = ends.get(identityKey(identity))
+      if (minutes == null) return true
+      const expires = dateFromUnixMinutes(minutes)
+      return !(expires <= at && state.lastLiveHeardAt != null && state.lastLiveHeardAt >= expires)
+    })
   },
 
   /** The newest reading held, by the time its station measured it (spec §6.1), if any. */

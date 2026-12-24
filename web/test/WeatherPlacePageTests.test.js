@@ -368,6 +368,24 @@ test('an old list, a missed message and no list at all are all orange', () => {
   assert.ok(WeatherRadioRow.needsAttention(WeatherRadioRow.make({ source: source(), state: missing, now })))
 })
 
+test('the status, the radio row and Update forget a listed warning that has ended', () => {
+  const identity = { event: 14, office: 35, etn: 3 }
+  const rowWith = (ends) => {
+    const state = radioState(20)
+    const minutes = Math.floor(now / 60_000)
+    state.digest.digest = digest({
+      nowMinutes: minutes - 20,
+      feedHealth: 0,
+      entries: [{ identity, expiresRelativeMinutes: 20 + ends, expiresMinutes: minutes + ends }],
+    })
+    state.missingFromDigest = [identity]
+    state.lastLiveHeardAt = now
+    return WeatherRadioRow.make({ source: source(), state, now })
+  }
+  assert.equal(rowWith(5).missedMessages, true)
+  assert.equal(rowWith(-5).missedMessages, false)
+})
+
 test('the list goes old on the same cadence the alert status uses', () => {
   const justInside = WeatherAlertStatus.listFreshFor / 60 - 1
   assert.equal(WeatherRadioRow.make({ source: source(), state: radioState(justInside), now }).listIsOld, false)

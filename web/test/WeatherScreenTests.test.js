@@ -405,7 +405,7 @@ test('offline, stale feed, missed messages, and an old list each withhold the ch
 
   assert.deepEqual(
     statusOf(listening((state) => { state.needsDigest = true }), { place: P.place(P.austin) }),
-    WeatherAlertStatus.missedMessages,
+    WeatherAlertStatus.missedMessages({ botID: P.botID }),
   )
 
   const old = P.state()
@@ -420,7 +420,7 @@ test('a quiet home office withholds calm below the other statuses, a feed that n
   const quiet = P.state()
   quiet.digest = storedDigest({ builtMinutes: P.nowMinutes - 20, feedHealth: 75, receivedAt: P.now })
   quiet.needsDigest = true
-  assert.deepEqual(statusOf({ [String(P.botID)]: quiet }, { place: P.place(P.austin) }), WeatherAlertStatus.missedMessages)
+  assert.deepEqual(statusOf({ [String(P.botID)]: quiet }, { place: P.place(P.austin) }), WeatherAlertStatus.missedMessages({ botID: P.botID }))
   assert.deepEqual(
     statusOf({ [String(P.botID)]: quiet }, { place: P.place(P.austin), connected: false }),
     WeatherAlertStatus.radioOffline({ listAsOf: (P.nowMinutes - 20) * 60000 }),
@@ -434,6 +434,21 @@ test('a quiet home office withholds calm below the other statuses, a feed that n
     statusOf({ [String(P.botID)]: never }, { place: P.place(P.austin), connected: false }),
     WeatherAlertStatus.feedNeverReceived,
   )
+})
+
+test('the status, the radio row and Update forget a listed warning that has ended', () => {
+  const statusWith = (ends) => statusOf(listening((state) => {
+    const identity = { event: 3, office: 35, etn: 77 }
+    state.digest.digest = digest({
+      nowMinutes: P.nowMinutes - 20,
+      feedHealth: 3,
+      entries: [{ identity, expiresRelativeMinutes: 20 + ends, expiresMinutes: P.nowMinutes + ends }],
+    })
+    state.missingFromDigest = [identity]
+    state.lastLiveHeardAt = P.now
+  }), { place: P.place(P.austin) })
+  assert.deepEqual(statusWith(5), WeatherAlertStatus.missedMessages({ botID: P.botID }))
+  assert.deepEqual(statusWith(-5), WeatherAlertStatus.clear({ asOf: (P.nowMinutes - 20) * 60000 }))
 })
 
 test('a watch the bot sends as office 0 does not say which office it carries', () => {

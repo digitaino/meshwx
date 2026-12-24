@@ -8,7 +8,7 @@ import {
   MeshWXTornadoTag,
   MeshWXWarningIdentity,
 } from '../meshwx/index.js'
-import { WeatherStateReducer, WeatherStoredDigest, WeatherStoredWarning } from '../weather/index.js'
+import { WeatherBotState, WeatherStateReducer, WeatherStoredDigest, WeatherStoredWarning } from '../weather/index.js'
 import { WeatherGeo } from './WeatherGeo.js'
 import { WeatherCoverage, WeatherCoverageVerdict } from './WeatherCoverage.js'
 import { WeatherPlaceKind } from './WeatherPlace.js'
@@ -432,7 +432,14 @@ export const WeatherAlertStatus = Object.freeze({
   radioOffline({ listAsOf }) {
     return { kind: 'radioOffline', listAsOf }
   },
-  missedMessages: Object.freeze({ kind: 'missedMessages' }),
+  /**
+   * A bot covering the place missed messages: a gap, a warning its list named that never arrived,
+   * or an upgrade whose replacement never came. `botID` is that bot, which the line names and its
+   * Ask asks: the page's source when it is one of them.
+   */
+  missedMessages({ botID }) {
+    return { kind: 'missedMessages', botID }
+  },
   listOld({ asOf }) {
     return { kind: 'listOld', asOf }
   },
@@ -469,7 +476,9 @@ export const WeatherAlertStatus = Object.freeze({
     return { kind: 'clear', asOf }
   },
 
-  evaluate({ place, coverage, states, items, isRadioConnected, sessionStartedAt, tables, now }) {
+  evaluate({
+    place, coverage, states, items, isRadioConnected, sessionStartedAt, tables, now, sourceBotID = null,
+  }) {
     if (place == null) return WeatherAlertStatus.noPlace
     // Only a bot's own complete statement (spec §10), or its station footprint where it has
     // stated nothing, can put a place outside an area. A list the bot had to cut means "not
@@ -480,11 +489,11 @@ export const WeatherAlertStatus = Object.freeze({
     // Where no bot's area is known to cover the place, every bot's list is considered, which is
     // enough to say what is wrong with the list — but never enough for calm (`coverageUnknown`).
     const covering = WeatherCoverage.botIDs(coverage, { covering: place })
-    const relevant = Object.keys(states)
+    const relevantIDs = Object.keys(states)
       .map(Number)
       .sort((lhs, rhs) => lhs - rhs)
       .filter((botID) => covering.size === 0 || covering.has(botID))
-      .map((botID) => states[String(botID)])
+    const relevant = relevantIDs.map((botID) => states[String(botID)])
 
     let digest = null
     for (const state of relevant) {
@@ -499,16 +508,8 @@ export const WeatherAlertStatus = Object.freeze({
     const builtAt = WeatherStoredDigest.builtAt(digest)
     if (feed.kind === 'neverReceived') return WeatherAlertStatus.feedNeverReceived
     if (!isRadioConnected) return WeatherAlertStatus.radioOffline({ listAsOf: builtAt })
-    if (
-      relevant.some(
-        (state) =>
-          state.needsDigest ||
-          (state.missingFromDigest ?? []).length > 0 ||
-          Object.keys(state.pendingUpgrades ?? {}).length > 0,
-      )
-    ) {
-      return WeatherAlertStatus.missedMessages
-    }
+    const gapBotID = WeatherAlertStatus.gapBot({ among: relevantIDs, states, sourceBotID, at: now })
+    if (gapBotID != null) return WeatherAlertStatus.missedMessages({ botID: gapBotID })
     const listedBeforeSession = sessionStartedAt == null ? true : digest.receivedAt < sessionStartedAt
     if ((now - builtAt) / 1000 > WeatherAlertStatus.listFreshFor || listedBeforeSession) {
       return WeatherAlertStatus.listOld({ asOf: builtAt })
@@ -530,6 +531,35 @@ export const WeatherAlertStatus = Object.freeze({
     const elsewhere = items.filter((item) => item.placement.kind === 'elsewhere').length
     if (elsewhere > 0) return WeatherAlertStatus.noneHere({ elsewhere, asOf: builtAt })
     return WeatherAlertStatus.clear({ asOf: builtAt })
+  },
+
+  /**
+   * Whether a bot's state has something outstanding at `at`: a gap, a warning its list named that
+   * still counts as missing, or an upgrade whose replacement never came.
+   */
+  hasMissedMessages(state, { at }) {
+    return (
+      state.needsDigest === true ||
+      WeatherBotState.missingWarnings(state, { at }).length > 0 ||
+      Object.keys(state.pendingUpgrades ?? {}).length > 0
+    )
+  },
+
+  /**
+   * The bot whose missed messages the line is about: among `among`, the source when it has
+   * something outstanding, else the one heard live most recently, else null.
+   *
+   * Deviation: Swift counts a bot's gap only while the bot was heard live in the last three hours.
+   * Here it counts however long ago that was (docs/PORTING.md §10).
+   */
+  gapBot({ among, states, sourceBotID = null, at }) {
+    const gapped = among.filter((botID) => {
+      const state = states[String(botID)]
+      return state != null && WeatherAlertStatus.hasMissedMessages(state, { at })
+    })
+    if (sourceBotID != null && gapped.includes(sourceBotID)) return sourceBotID
+    const heard = (botID) => states[String(botID)].lastLiveHeardAt ?? 0
+    return gapped.sort((lhs, rhs) => heard(rhs) - heard(lhs) || lhs - rhs)[0] ?? null
   },
 
   /**

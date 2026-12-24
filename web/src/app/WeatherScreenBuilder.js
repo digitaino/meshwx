@@ -185,6 +185,7 @@ export const WeatherScreenContext = Object.freeze({
     placeCounty = null,
     placeZoneUGC = null,
     sourceState = null,
+    gapState = null,
     needsGeometry = false,
     isGeometryLoaded = false,
     nearestStationTown = null,
@@ -206,6 +207,11 @@ export const WeatherScreenContext = Object.freeze({
       placeCounty,
       placeZoneUGC,
       sourceState,
+      /**
+       * The state of the bot whose missed messages the alert status names, when that is not the
+       * source: what its Ask is built from.
+       */
+      gapState,
       needsGeometry,
       isGeometryLoaded,
       nearestStationTown,
@@ -345,6 +351,12 @@ export const WeatherScreenBuilder = Object.freeze({
     }
 
     context.sourceState = snapshot.source == null ? null : states[String(snapshot.source.botID)] ?? null
+    if (
+      snapshot.alertStatus.kind === 'missedMessages' &&
+      snapshot.alertStatus.botID !== snapshot.source?.botID
+    ) {
+      context.gapState = states[String(snapshot.alertStatus.botID)] ?? null
+    }
 
     if (!isGeometryLoaded) {
       context.needsGeometry = WeatherScreenBuilder.needsGeometry({ hasPlace: place != null, states })

@@ -6,6 +6,7 @@ import {
   DefaultsWeatherAlertWatchStore,
   WeatherAlertNotificationTap,
   WeatherBot,
+  WeatherBotState,
   WeatherLastPositionStore,
   WeatherPartsKind,
   WeatherRequest,
@@ -210,8 +211,18 @@ export class WeatherPageScreen {
     return this.model.alertsRequest({ for: status, in: this.context })
   }
 
+  /**
+   * The bot "Ask for alerts" goes to: the bot whose missed messages the status names when that is
+   * not the page's source, else null for the source.
+   */
+  alertsBotID({ for: status }) {
+    if (status.kind !== 'missedMessages' || status.botID === this.snapshot.source?.botID) return null
+    return this.context.gapState == null ? null : status.botID
+  }
+
   get missingWarnings() {
-    return this.context.sourceState?.missingFromDigest ?? []
+    const state = this.context.sourceState
+    return state == null ? [] : WeatherBotState.missingWarnings(state, { at: this.now })
   }
 
   get missingWarningsRequest() {
@@ -1542,12 +1553,17 @@ export class WeatherToolModel {
    * @param queued part of an Update run. The one-at-a-time rule is for buttons a user taps; a
    *   planned run keeps its own five-second spacing and would otherwise refuse every step after
    *   the first while the first is still on the air.
+   * @param to a bot id when the request goes to another bot than the page's source: the bot whose
+   *   missed messages the alert status names.
    */
-  async send(request, { queued = false } = {}) {
+  async send(request, { queued = false, to = null } = {}) {
     const service = this.host.weatherService
     const source = this.snapshot?.source ?? null
     // The announced bot, or a stand-in for one only heard on the channel (`heardOnly`).
-    const bot = source == null ? null : WeatherScreenSnapshot.Source.requestBot(source)
+    let bot = source == null ? null : WeatherScreenSnapshot.Source.requestBot(source)
+    if (to != null && to !== source?.botID) {
+      bot = this.context.bots.find((one) => WeatherBot.botID(one) === to) ?? WeatherBot.heardOnly({ botID: to })
+    }
     if (service == null || bot == null) return
     const status = this.status({ for: request })
     switch (status.kind) {
@@ -1773,19 +1789,23 @@ export class WeatherToolModel {
   // MARK: - Request arguments (derived from the place, never from held data)
 
   /**
-   * "Ask for alerts" for the status the card shows, chosen from the source bot's own state.
+   * "Ask for alerts" for the status the card shows, chosen from the state of the bot it is about:
+   * the source's, or, for missed messages that are another bot's, that bot's (`context.gapState`),
+   * which is also the bot the ask goes to (`WeatherPageScreen.alertsBotID`).
    *
    * Every one of these takes the page's own context: a `>w <county>` for the county the *page*
    * is in, never for the county of whatever page the pager last built.
    */
   alertsRequest({ for: status, in: context }) {
-    if (status.kind !== 'missedMessages' || context.sourceState == null) return WeatherRequest.digest
+    const state = context.gapState ?? context.sourceState
+    if (status.kind !== 'missedMessages' || state == null) return WeatherRequest.digest
     return WeatherAlertRequests.missedMessages({
-      source: context.sourceState,
+      source: state,
       placeCountyUGC: context.placeCounty?.ugc ?? null,
       placeOffice: context.placeOffice,
-      notAvailable: this.missingNotAvailable({ in: context }),
+      notAvailable: this.notAvailable({ inListOf: state }),
       tables: this.tables,
+      now: this.now,
     })
   }
 
@@ -1800,14 +1820,20 @@ export class WeatherToolModel {
       placeOffice: context.placeOffice,
       notAvailable: this.missingNotAvailable({ in: context }),
       tables: this.tables,
+      now: this.now,
     })
   }
 
   /** Missing warnings the source bot answered "not available" for since its current list arrived. */
   missingNotAvailable({ in: context }) {
+    return this.notAvailable({ inListOf: context.sourceState })
+  }
+
+  /** The warnings refused as not available since the list this state holds arrived. */
+  notAvailable({ inListOf: state }) {
     return WeatherToolModel.notAvailableIdentities({
       outcomes: this.outcomes,
-      since: context.sourceState?.digest?.receivedAt ?? null,
+      since: state?.digest?.receivedAt ?? null,
       tables: this.tables,
     })
   }

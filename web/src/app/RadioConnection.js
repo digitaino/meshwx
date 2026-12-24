@@ -18,6 +18,7 @@ import {
 } from '../radio/index.js'
 import { readJSON } from '../platform/files.js'
 import { SessionWeatherTransport, findWeatherSlot, addWeatherChannel } from '../link/SessionWeatherTransport.js'
+import { BridgeFeedPosition } from '../link/BridgeFeedPosition.js'
 import { RemoteBotWeatherTransport } from '../link/RemoteBotWeatherTransport.js'
 import { ReplayWeatherTransport } from '../link/ReplayWeatherTransport.js'
 import { WeatherChannel } from '../weather/index.js'
@@ -59,6 +60,8 @@ export class RadioConnection {
     this.location = location
     this.notifications = notifications
     this.log = log
+    /** How far the bridge's feed was received, on this visit and the ones before it. */
+    this.bridgePosition = new BridgeFeedPosition({ kv })
 
     /** 'disconnected' | 'connecting' | 'connected' */
     this.state = 'disconnected'
@@ -135,6 +138,7 @@ export class RadioConnection {
   async start() {
     try { this.otherMessages = (await this.kv.get(OTHER_MESSAGES_KEY)) ?? [] } catch { this.otherMessages = [] }
     try { this.heardBots = HeardBots.fromStored(await this.kv.get(HeardBots.storageKey)) } catch { this.heardBots = [] }
+    await this.bridgePosition.load()
     this.#probeBridge()
     // `?link=demo` (or `bridge`) opens that link without a tap: a shareable demo, and a way to
     // look at the tool from a script. Radios cannot be opened this way; they need a gesture.
@@ -168,15 +172,23 @@ export class RadioConnection {
     this.state = 'connecting'
     this.label = null
     this.#changed()
+    // These links move the saved state past the position the bridge's feed was left at.
+    if ([LinkKind.bluetooth, LinkKind.serial, LinkKind.demo].includes(kind)) this.bridgePosition.forget()
     try {
       if (kind === LinkKind.bluetooth) await this.#connectRadio(new WebBluetoothTransport(granted ? { device: granted } : {}))
       else if (kind === LinkKind.serial) await this.#connectRadio(new WebSerialTransport(granted ? { port: granted } : {}))
-      else if (kind === LinkKind.bridge) await this.#connectLink(new RemoteBotWeatherTransport({ clientID: 'web', log: this.log }))
+      else if (kind === LinkKind.bridge) {
+        await this.#connectLink(new RemoteBotWeatherTransport({
+          clientID: 'web', log: this.log, feedPosition: this.#feedPosition(),
+        }))
+      }
       else if (kind === LinkKind.demo) await this.#connectLink(await this.#demoTransport())
       else if (kind === LinkKind.simulated) {
         const { makeSimulatedRadio } = await import('../link/SimulatedRadio.js')
         const without = new URLSearchParams(globalThis.location?.search ?? '').has('nochannel')
-        await this.#connectRadio(await makeSimulatedRadio({ withWeatherChannel: !without, log: this.log }))
+        await this.#connectRadio(await makeSimulatedRadio({
+          withWeatherChannel: !without, log: this.log, feedPosition: this.#feedPosition(),
+        }))
       }
       else throw new Error(`unknown link ${kind}`)
       this.#rememberLink(kind)
@@ -262,6 +274,16 @@ export class RadioConnection {
     // table says whether #meshwx is on this radio.
     await this.#syncContacts().catch((error) => this.log(`contacts: ${error.message}`))
     await this.#syncChannels().catch((error) => this.log(`channels: ${error.message}`))
+  }
+
+  /** What the bridge's transport asks and tells about the frames already received. */
+  #feedPosition() {
+    return {
+      resume: async (botID) => this.bridgePosition.resumeFor({
+        botID, state: await this.weatherService.state({ for: botID }),
+      }),
+      note: (frame) => this.bridgePosition.note(frame),
+    }
   }
 
   async #demoTransport() {

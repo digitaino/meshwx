@@ -36,8 +36,8 @@ class Bot {
     this.state = WeatherBotState.make({ botID })
   }
 
-  apply(message, receivedAt) {
-    const result = WeatherStateReducer.apply(message, { to: this.state, receivedAt })
+  apply(message, receivedAt, options = {}) {
+    const result = WeatherStateReducer.apply(message, { to: this.state, receivedAt, ...options })
     this.state = result.state
     return result.changes
   }
@@ -747,6 +747,118 @@ describe('WeatherStateReducer ordering', () => {
     // A list built well after the gap clears it.
     bot.apply(F.digest({ seq: 5, nowMinutes: F.t0Minutes + 180, entries: [] }), F.t0 + minutes(180))
     assert.equal(bot.state.needsDigest, false)
+  })
+
+  // MARK: - The answer to this phone's own request (spec §17.2)
+
+  /** Observations 1 and 3: seq 2 is lost, and the gap is noticed at t0. */
+  const gapped = () => {
+    const bot = new Bot()
+    bot.apply(F.observations({ seq: 1, stations: [[202, 88]] }), F.t0)
+    bot.apply(F.observations({ seq: 3, stations: [[202, 88]] }), F.t0)
+    return bot
+  }
+  const entriesOf = (count) => Array.from({ length: count }, (_, index) => [
+    { event: 3, office: 35, etn: 100 + index }, 60 + index
+  ])
+
+  it("a list that answers this phone's request clears a gap however recent", () => {
+    const list = F.digest({ seq: 4, nowMinutes: F.t0Minutes, entries: [] })
+    const answered = gapped()
+    answered.apply(list, F.t0 + 10_000, { answersOwnRequest: true })
+    assert.equal(answered.state.needsDigest, false)
+    assert.equal(answered.state.gapDetectedAt, null)
+
+    const unasked = gapped()
+    unasked.apply(list, F.t0 + 10_000, { answersOwnRequest: false })
+    assert.equal(unasked.state.needsDigest, true)
+    assert.equal(unasked.state.gapDetectedAt, F.t0)
+  })
+
+  it('a list that reveals a gap itself does not clear it as an answer', () => {
+    const bot = new Bot()
+    bot.apply(F.observations({ seq: 1, stations: [[202, 88]] }), F.t0)
+    bot.apply(F.digest({ seq: 3, nowMinutes: F.t0Minutes, entries: [] }), F.t0 + 10_000, { answersOwnRequest: true })
+    assert.equal(bot.state.needsDigest, true)
+  })
+
+  it('a late list does not clear a gap as an answer', () => {
+    const bot = new Bot()
+    for (const seq of [1, 2, 4]) bot.apply(F.observations({ seq, stations: [[202, 88]] }), F.t0)
+    const changes = bot.apply(
+      F.digest({ seq: 3, nowMinutes: F.t0Minutes, entries: [] }), F.t0 + 10_000, { answersOwnRequest: true }
+    )
+    assert.deepStrictEqual(changes.map((change) => change.kind), ['outOfOrder', 'digestApplied'])
+    assert.equal(bot.state.needsDigest, true)
+  })
+
+  it('a list of 23 clears a gap, one of 24 or 25 never does', () => {
+    for (const [count, isKept] of [[23, false], [24, true], [25, true]]) {
+      const answered = gapped()
+      answered.apply(
+        F.digest({ seq: 4, nowMinutes: F.t0Minutes, entries: entriesOf(count) }), F.t0 + 10_000,
+        { answersOwnRequest: true }
+      )
+      assert.equal(answered.state.needsDigest, isKept, `${count} entries, this phone's answer`)
+      assert.equal(answered.state.digest.digest.entries.length, count, 'the list is held all the same')
+
+      const later = gapped()
+      later.apply(
+        F.digest({ seq: 4, nowMinutes: F.t0Minutes + 5, entries: entriesOf(count) }), F.t0 + minutes(5)
+      )
+      assert.equal(later.state.needsDigest, isKept, `${count} entries, built five minutes after the gap`)
+    }
+  })
+
+  it('a list that may have been cut leaves a gap without a time open', () => {
+    const bot = new Bot()
+    bot.state = { ...bot.state, needsDigest: true, gapDetectedAt: null }
+    bot.apply(F.digest({ seq: 1, nowMinutes: F.t0Minutes, entries: entriesOf(24) }), F.t0)
+    assert.equal(bot.state.needsDigest, true)
+    bot.apply(F.digest({ seq: 2, nowMinutes: F.t0Minutes, entries: [] }), F.t0)
+    assert.equal(bot.state.needsDigest, false)
+  })
+
+  it("an older or future list clears nothing though it answers this phone's request", () => {
+    const bot = new Bot()
+    bot.apply(F.digest({ seq: 1, nowMinutes: F.t0Minutes, entries: [] }), F.t0)
+    bot.apply(F.observations({ seq: 3, stations: [[202, 88]] }), F.t0 + 1000)
+    const older = bot.apply(
+      F.digest({ seq: 4, nowMinutes: F.t0Minutes - 1, entries: [] }), F.t0 + 10_000, { answersOwnRequest: true }
+    )
+    assert.deepStrictEqual(older.map((change) => change.kind), ['digestIgnoredOlder'])
+    assert.equal(bot.state.needsDigest, true)
+    const future = bot.apply(
+      F.digest({ seq: 5, nowMinutes: F.t0Minutes + 60, entries: [] }), F.t0 + 11_000, { answersOwnRequest: true }
+    )
+    assert.deepStrictEqual(future.map((change) => change.kind), ['futureTimeRejected'])
+    assert.equal(bot.state.needsDigest, true)
+    assert.equal(bot.state.gapDetectedAt, F.t0 + 1000)
+  })
+
+  it('an answer that leaves out a warning heard just before it keeps the gap', () => {
+    const answeredAfter = ({ entries, coverage = null, warning = {} }) => {
+      const bot = new Bot()
+      if (coverage != null) bot.apply(F.coverage({ seq: 1, coverage }), F.t0 - minutes(5))
+      bot.apply(F.warning({ seq: 2, identity: F.svw42, ...warning }), F.t0 - 30_000)
+      bot.apply(F.observations({ seq: 4, stations: [[202, 88]] }), F.t0 - 10_000)
+      bot.apply(
+        F.digest({ seq: 5, nowMinutes: F.t0Minutes, entries }), F.t0 + 5000, { answersOwnRequest: true }
+      )
+      assert.notEqual(held(bot.state, F.svw42), undefined, 'too recent for the list to end it')
+      return bot.state
+    }
+    assert.equal(answeredAfter({ entries: [] }).needsDigest, true, 'unlisted')
+    assert.equal(answeredAfter({ entries: [[F.svw42, 45]] }).needsDigest, false, 'listed')
+    // Houston: outside the area WX-AUS states, so its list says nothing about it.
+    const houston = {
+      polygon: [[29.9, -95.6], [29.95, -95.2], [29.6, -95.3]],
+      areas: [{ state: 42, county: true, start: 201, run: 1 }]
+    }
+    assert.equal(
+      answeredAfter({ entries: [], coverage: F.austinCoverage, warning: houston }).needsDigest, false,
+      'unlisted, outside the area'
+    )
   })
 
   it('an upgrade leaves a marker until an overlapping replacement arrives', () => {

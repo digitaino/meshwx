@@ -130,12 +130,54 @@ describe('Weather copy', () => {
     assert.equal(line?.caption, 'Connect your radio to ask WX-AUS')
   })
 
+  it('the line about missed messages names the bot that missed them', () => {
+    const line = WeatherCopy.alertStatus(WeatherAlertStatus.missedMessages({ botID: 0x0102 }), {
+      source: 'WX-AUS', botName: (botID) => (botID === 0x0102 ? 'WX-SAT' : null), now: F.now,
+    })
+    assert.equal(line.text, 'This phone missed messages from WX-SAT. Some alerts may be missing.')
+  })
+
+  it('the Update caption names the warning, the county or the list', () => {
+    const asks = (...steps) => F.plain(WeatherCopy.updateAsks(
+      { steps: steps.map(([item, request]) => ({ item, request })), justReceived: [], currentAsOf: null },
+      { source: 'WX-AUS', tables },
+    ))
+    const alerts = (request) => ['alerts', request]
+    assert.equal(
+      asks(alerts(WeatherRequest.warning({ identity: 'TO.W.EWX.30' })), ['readings', WeatherRequest.observations]),
+      'Asking WX-AUS for: Tornado Warning, readings',
+    )
+    assert.equal(
+      asks(alerts(WeatherRequest.warningsTouching({ ugc: 'TXC453' }))),
+      'Asking WX-AUS for: Alerts for Travis County',
+    )
+    assert.equal(
+      asks(alerts(WeatherRequest.warningsTouching({ ugc: 'TXZ192' }))),
+      `Asking WX-AUS for: Alerts for ${tables.zone('TXZ192').name}`,
+    )
+    assert.equal(
+      asks(alerts(WeatherRequest.warningsTouching({ ugc: 'ZZC999' }))),
+      'Asking WX-AUS for: Alerts for ZZC999',
+    )
+    for (const request of [
+      WeatherRequest.digest, WeatherRequest.activeWarnings, WeatherRequest.warning({ identity: 'ZZ.Z.EWX.1' }),
+    ]) assert.equal(asks(alerts(request)), 'Asking WX-AUS for: alert list')
+    assert.equal(
+      asks(
+        alerts(WeatherRequest.digest),
+        ['areaAlerts', WeatherRequest.warningsTouching({ ugc: 'TXZ103' })],
+        ['areaAlerts', WeatherRequest.warningsTouching({ ugc: 'TXC113' })],
+      ),
+      'Asking WX-AUS for: alert list, alerts for this county and zone',
+    )
+  })
+
   it('missed messages and an old list ask for alerts', () => {
     assert.equal(
-      status(WeatherAlertStatus.missedMessages)?.text,
+      status(WeatherAlertStatus.missedMessages({ botID: 0x041d }))?.text,
       'This phone missed messages from WX-AUS. Some alerts may be missing.',
     )
-    assert.equal(status(WeatherAlertStatus.missedMessages)?.action, 'askForAlerts')
+    assert.equal(status(WeatherAlertStatus.missedMessages({ botID: 0x041d }))?.action, 'askForAlerts')
     assert.equal(
       status(WeatherAlertStatus.listOld({ asOf: F.eightOhTwo }))?.text,
       'Last alert list as of 8:02 PM.',

@@ -57,7 +57,9 @@ export function copy(app, page = null) {
 
     // WeatherCopy, in the same voice.
     alertStatus: (status, { source, place, areaName }) =>
-      WeatherCopy.alertStatus(status, { source, place, areaName, ...when }),
+      WeatherCopy.alertStatus(status, {
+        source, botName: (botID) => app?.model?.botName?.(botID) ?? null, place, areaName, ...when,
+      }),
     alertQualifier: (item, placeName) => WeatherCopy.alertQualifier(item, { placeName, now }),
     alertLocation: (warning, place, tables) => WeatherCopy.alertLocation(warning, { place, tables }),
     coversLine: (placement, placeName) => WeatherCopy.coversLine(placement, { placeName }),

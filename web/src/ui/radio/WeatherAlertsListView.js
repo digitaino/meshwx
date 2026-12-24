@@ -110,7 +110,15 @@ export function WeatherAlertsListScreen({ app, page }) {
 
         Card({ key: 'status' },
           line != null
-            ? AlertStatusRow({ app, page, line, source: sourceLine, request: alertsRequest, showsAskFootnotes: statusAsks })
+            ? AlertStatusRow({
+              app,
+              page,
+              line,
+              source: sourceLine,
+              request: alertsRequest,
+              showsAskFootnotes: statusAsks,
+              botID: page.alertsBotID?.({ for: snapshot.alertStatus }) ?? null,
+            })
             : h('div', { class: 'status-line' }, h('p', { class: 'line line--quiet' }, sourceLine))),
 
         missing.length > 0

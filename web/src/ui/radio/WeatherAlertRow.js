@@ -50,8 +50,9 @@ export function AlertRow({ app, page, item, location = null, onclick = null, key
 /**
  * The §7.4 line, with its action and the alerts' source under it. It is on the alerts list, on
  * the radio page, and nowhere else: a place page says nothing about alerts on a quiet day.
+ * `botID` is the bot the line names when that is not the page's source, and the one its Ask asks.
  */
-export function AlertStatusRow({ app, page, line, source, request, showsAskFootnotes }) {
+export function AlertStatusRow({ app, page, line, source, request, showsAskFootnotes, botID = null }) {
   const action = line?.action ?? null
   return h('div', { class: 'status-line' },
     h('p', null, line.text),
@@ -63,6 +64,7 @@ export function AlertStatusRow({ app, page, line, source, request, showsAskFootn
         title: copy(app, page).askAlertsTitle(request, app.tables),
         request,
         showsFootnotes: showsAskFootnotes,
+        botID,
       })
       : null,
     action === 'updateLocation'

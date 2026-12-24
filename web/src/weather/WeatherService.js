@@ -18,6 +18,8 @@ import {
   WeatherRequestTransportKind,
   WeatherSessionInfo
 } from './WeatherEvent.js'
+import { WeatherListAsks } from './WeatherListAsks.js'
+import { WeatherNumberingLog } from './WeatherNumberingLog.js'
 import { WeatherRequest } from './WeatherRequest.js'
 import {
   UNASKED_FORECAST_KEY,
@@ -234,7 +236,8 @@ export class WeatherService {
     setTimeout: schedule = globalThis.setTimeout.bind(globalThis),
     clearTimeout: unschedule = globalThis.clearTimeout.bind(globalThis),
     identity = identityFromString,
-    decode = decodeMessage
+    decode = decodeMessage,
+    log = () => {}
   }) {
     this.transport = transport
     this.store = store
@@ -253,6 +256,8 @@ export class WeatherService {
     this.unschedule = unschedule
     this.identity = identity
     this.decode = decode
+    /** The debug log, `(message: string) => void`: each break in a bot's numbering, and what cleared it. */
+    this.log = log
     /** The bundle's centre of a county or zone, for what a digest speaks for (spec §5). */
     this.areaCentre = WeatherService.areaCentres(tables)
 
@@ -270,6 +275,8 @@ export class WeatherService {
      */
     this.pending = new Map()
     this.lastSendAt = null
+    /** This phone's own requests for an alert list, and whether a gap was noticed since each. */
+    this.listAsks = new WeatherListAsks()
     /**
      * This phone's own request counter (spec §11): one more for every channel request sent,
      * a resend included, and wrapping 255 to 0. Informational to the bot, which keys copies on
@@ -337,6 +344,7 @@ export class WeatherService {
     this.weatherSlots = new Set()
     this.foreignSlotsCheckedAt = new Map()
     this.unmatchedAcknowledgements = []
+    this.listAsks = new WeatherListAsks()
     this.acknowledgementUnsubscribe = this.transport.subscribeAcknowledgements((code) => {
       this.acknowledge(code)
     })
@@ -358,6 +366,7 @@ export class WeatherService {
     for (const id of [...this.pending.keys()]) {
       this.#settle(id, WeatherRequestOutcome.failed('disconnected'))
     }
+    this.listAsks = new WeatherListAsks()
   }
 
   #stopStreams() {
@@ -443,6 +452,7 @@ export class WeatherService {
     return this.#serialised(async () => {
       await this.#loadIfNeededUnlocked()
       delete this.states[String(botID)]
+      this.listAsks.forget(botID)
       for (const [slot, record] of [...this.lastAnswers]) {
         if (record.botID == null || record.botID === botID) this.lastAnswers.delete(slot)
       }
@@ -597,9 +607,22 @@ export class WeatherService {
     const key = String(botID)
     const receivedAt = this.now()
     const before = this.states[key] ?? WeatherBotState.make({ botID })
+    // Only a list heard live can be the answer to this phone's own request, and it settles the
+    // numbering gap only when nothing was noticed missing since that request went out.
+    const ask = !isBacklog && message.name === 'digest'
+      ? this.listAsks.answering({ botID, builtAt: dateFromUnixMinutes(message.now_min), at: receivedAt })
+      : null
+    const answersOwnRequest = ask != null && !ask.gapSinceSend
     const { state: applied, changes } = WeatherStateReducer.apply(message, {
-      to: before, receivedAt, areaCentre: this.areaCentre
+      to: before, receivedAt, areaCentre: this.areaCentre, answersOwnRequest
     })
+    for (const line of WeatherNumberingLog.lines({
+      before, after: applied, message, changes, receivedAt, isBacklog, hasOwnRequest: ask != null, answersOwnRequest
+    })) this.log(line)
+    if (changes.some(({ kind }) => kind === 'sequenceGap' || kind === 'sequenceRestart' || kind === 'outOfOrder')) {
+      this.listAsks.gapNoticed(botID)
+    }
+    if (ask != null && changes.some((change) => change.kind === 'digestApplied')) this.listAsks.close(ask.id)
     let state = applied
 
     const isDuplicate = changes.some((change) => change.kind === 'duplicate')
@@ -775,7 +798,7 @@ export class WeatherService {
     }
     if (answer != null
       && (sentAt - answer.receivedAt) / 1000 < WeatherService.recentAnswerWindow
-      && !this.#answerLeavesSomethingOutstanding(request, { answer, botID, now: sentAt })) {
+      && !this.#answerLeavesSomethingOutstanding(request, { botID, now: sentAt })) {
       const served = WeatherPendingRequest.make({
         request, botID, botPublicKey: bot.publicKey, sentAt
       })
@@ -798,6 +821,9 @@ export class WeatherService {
     // Claim the slot before the await so a second caller inside the window is refused even
     // while this request is still going out.
     this.lastSendAt = sentAt
+    // From here on a gap counts as noticed after the send (`WeatherListAsks`).
+    const id = globalThis.crypto.randomUUID()
+    if (WeatherService.asksForList(request)) this.listAsks.open({ id, botID, at: sentAt })
 
     // One wire timestamp for the request's life: the resend repeats it, which is what makes it a
     // copy rather than a second request.
@@ -807,9 +833,11 @@ export class WeatherService {
       const sent = await this.transport.sendChannelRequest({
         text: WeatherRequest.wireText(request), botID, timestamp: sentAt, seq, readsPackedText
       })
+      this.listAsks.sent({ id, at: sentAt })
       this.#logSentRequest(request, { botID, timestamp: sentAt, seq, readsPackedText, sent })
       this.nextRequestSeq = (this.nextRequestSeq + 1) & 0xff
       const entry = WeatherPendingRequest.make({
+        id,
         request,
         botID,
         botPublicKey: bot.publicKey,
@@ -829,6 +857,7 @@ export class WeatherService {
       // another module, so its copy of `WeatherTransportError` need not be this one's class for
       // the fallback to be right.
       if (error?.kind !== 'channelRequestsUnavailable') {
+        this.listAsks.close(id)
         throw WeatherRequestError.transport(String(error?.message ?? error))
       }
       // This radio cannot flood a datagram: no v1.15.0 firmware, no `#meshwx` slot, or no key
@@ -836,11 +865,13 @@ export class WeatherService {
       // Unless the bot was only ever heard and never seen to advertise: a DM needs its whole
       // key, and two bytes of it are all its packets carry.
       if (!WeatherBot.isAnnounced(bot)) {
+        this.listAsks.close(id)
         throw WeatherRequestError.transport('this radio cannot send a channel request, and the weather radio has not announced itself for a direct message')
       }
     }
 
     const entry = WeatherPendingRequest.make({
+      id,
       request,
       botID,
       botPublicKey: bot.publicKey,
@@ -854,8 +885,10 @@ export class WeatherService {
         to: bot.publicKey, text: WeatherRequest.wireText(request), timestamp: entry.timestamp, attempt: 0
       })
     } catch (error) {
+      this.listAsks.close(id)
       throw WeatherRequestError.transport(String(error?.message ?? error))
     }
+    this.listAsks.sent({ id, at: sentAt })
     const code = hex(ackCode)
     entry.ackCodes = [...entry.ackCodes, code]
     this.pending.set(entry.id, { request: entry, timer: null })
@@ -953,40 +986,35 @@ export class WeatherService {
 
   /**
    * Whether an alert request goes out although its answer arrived in the last five minutes,
-   * because that answer cannot speak for what the addressed bot's state has outstanding now:
+   * because the addressed bot's state has something outstanding that the answer did not settle:
    *
-   * - A gap detected after the answer arrived: what was missed came later, and only a new
-   *   answer can say what it was.
-   * - A gap at or before an answer built too soon after it to clear it (a list inside
-   *   `WeatherStateReducer.digestMargin` of the gap, including the list whose own `seq`
-   *   revealed it), once a list built now would. Before then a new list could not clear it
-   *   either, and would carry nothing the one just received does not.
-   * - For `>w` and `>w <area>`: a warning a list named that never arrived, or an upgrade whose
-   *   replacement never came. Whatever arrived evidently did not carry it.
+   * - A numbering gap, whatever its age and whatever arrived since: this phone's next request is
+   *   what clears it.
+   * - For `>d`, `>w` and `>w <area>`: a warning a list named that still counts as missing, or an
+   *   upgrade whose replacement never came. Whatever arrived evidently did not carry it.
    */
-  #answerLeavesSomethingOutstanding(request, { answer, botID, now }) {
+  #answerLeavesSomethingOutstanding(request, { botID, now }) {
     switch (request.kind) {
       case 'digest': case 'activeWarnings': case 'warningsTouching': case 'warning': break
       default: return false
     }
     const state = this.states[String(botID)]
     if (state == null) return false
-    if (state.needsDigest && state.gapDetectedAt != null) {
-      const gap = state.gapDetectedAt
-      if (gap > answer.receivedAt) return true
-      const margin = WeatherStateReducer.digestMargin * 1000
-      if (answer.contentAsOf != null && gap >= answer.contentAsOf - margin && now >= gap + margin) {
-        return true
-      }
-    }
+    if (state.needsDigest) return true
     switch (request.kind) {
       // `>d` is where asking for missing warnings one at a time ends, once the bot has said it
       // has none of them, so it must not wait out the five minutes either.
       case 'digest': case 'activeWarnings': case 'warningsTouching':
-        return state.missingFromDigest.length > 0 || Object.keys(state.pendingUpgrades).length > 0
+        return WeatherBotState.missingWarnings(state, { at: now }).length > 0
+          || Object.keys(state.pendingUpgrades).length > 0
       default:
         return false
     }
+  }
+
+  /** Whether the answer to a request contains a list: `>d`, and a bare `>w`, which ends with one. */
+  static asksForList(request) {
+    return request.kind === 'digest' || request.kind === 'activeWarnings'
   }
 
   #armTimer(id) {
@@ -1063,6 +1091,7 @@ export class WeatherService {
       this.#settle(id, WeatherRequestOutcome.failed(String(error?.message ?? error)))
       return
     }
+    this.listAsks.sent({ id, at: sentAt })
     // Answered while the resend was going out. Otherwise update the entry in place: a
     // confirmation of an earlier send may have landed meanwhile.
     const live = this.pending.get(id)
@@ -1102,6 +1131,7 @@ export class WeatherService {
         seq,
         readsPackedText: entry.request.readsPackedText
       })
+      this.listAsks.sent({ id, at: sentAt })
       // The traffic screen shows the resend as the second transmission it is.
       this.#logSentRequest(entry.request.request, {
         botID: entry.request.botID,
@@ -1272,6 +1302,9 @@ export class WeatherService {
     if (entry == null) return
     this.pending.delete(id)
     if (entry.timer != null) this.unschedule(entry.timer)
+    // Answered leaves the ask open: a bare `>w` is settled by its first warning, and its list
+    // comes last.
+    if (outcome.kind !== 'answered') this.listAsks.close(id)
     this.#yield(WeatherEvent.requestSettled(entry.request, outcome))
   }
 

@@ -509,7 +509,7 @@ describe('WeatherService', () => {
     assert.notEqual(await h.service.send(WeatherRequest.digest, { to: F.bot }), null)
   })
 
-  it('a list built too soon after a gap to clear it is asked for again once a new one would', async () => {
+  it('a list built too soon after a gap to clear it is asked for again at once', async () => {
     const h = await makeHarness()
     await h.service.ingest(F.observations({ seq: 1, stations: [[202, 88], [860, 84]] }))
     await h.service.ingest(F.observations({ seq: 3, stations: [[202, 88], [860, 84]] }))
@@ -517,12 +517,8 @@ describe('WeatherService', () => {
     await h.service.ingest(F.digest({ seq: 4, nowMinutes: F.t0Minutes, entries: [] }))
     assert.equal((await h.service.state({ for: F.botID })).needsDigest, true)
     await h.clock.advance(30)
-    assert.equal(
-      await h.service.send(WeatherRequest.digest, { to: F.bot }), null,
-      'a list built now could not clear the gap either'
-    )
-    await h.clock.advance(100)
     assert.notEqual(await h.service.send(WeatherRequest.digest, { to: F.bot }), null)
+    assert.deepStrictEqual(h.transport.sent.map((entry) => entry.text), ['>d'])
   })
 
   it('a single-station reply answers that station but not the coverage batch', async () => {

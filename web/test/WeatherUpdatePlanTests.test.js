@@ -156,6 +156,20 @@ test('a warning the list named that never arrived is asked for by identity', () 
   assert.deepEqual(plan(state).steps.map((step) => step.request), [WeatherRequest.warning({ identity: 'HT.Y.EWX.3' })])
 })
 
+test('the status, the radio row and Update forget a listed warning that has ended', () => {
+  const identity = { event: 14, office: 35, etn: 3 }
+  const asked = (ends) => plan({
+    ...withDigest(P.state(), {
+      builtMinutesAgo: 20,
+      entries: [{ identity, expiresRelativeMinutes: 20 + ends, expiresMinutes: P.nowMinutes + ends }],
+    }),
+    missingFromDigest: [identity],
+    lastLiveHeardAt: P.now,
+  }).steps.map((step) => step.request)
+  assert.deepEqual(asked(5), [WeatherRequest.warning({ identity: 'HT.Y.EWX.3' })])
+  assert.deepEqual(asked(-5), [])
+})
+
 // MARK: - Outside the bot's area
 
 test("outside the area the place's zone and county are asked for by name", () => {

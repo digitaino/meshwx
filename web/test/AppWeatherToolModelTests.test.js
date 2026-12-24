@@ -36,8 +36,12 @@ import {
   WeatherUpdatePlan,
 } from '../src/screen/index.js'
 import {
+  FakeWeatherHost,
   WeatherAlertTarget,
   WeatherAnswerNote,
+  WeatherBuildRequest,
+  WeatherPageScreen,
+  WeatherPlaceInput,
   WeatherPlacePickerAction,
   WeatherScreenBuilder,
   WeatherToolModel,
@@ -190,6 +194,101 @@ describe('Weather tool model', () => {
     assert.deepEqual(WeatherToolModel.notAvailableIdentities({ outcomes, since: listed, tables }), [
       { event: 3, office: 35, etn: 42 },
     ])
+  })
+
+  it('the alerts button asks the bot the sentence names', async () => {
+    const otherID = 0x0102
+    const key = (first, second) => new Uint8Array([first, second, ...new Array(30).fill(0x55)])
+    const contact = (publicKey, name) =>
+      ({ publicKey, name, latitude: 30.27, longitude: -97.74, lastAdvertTimestamp: F.now / 1000 })
+    const listed = (id, identities, receivedAt) => ({
+      ...WeatherBotState.make({ botID: id }),
+      lastLiveHeardAt: F.now,
+      digest: WeatherStoredDigest.make({
+        digest: {
+          now_min: Math.floor(F.now / 60_000) - 5,
+          feed_health: 0,
+          entries: identities.map((one) => ({
+            ...one, expires_rel: 60, expires_min: Math.floor(F.now / 60_000) + 55,
+          })),
+        },
+        receivedAt,
+      }),
+      missingFromDigest: identities,
+    })
+    const tornado = { event: 1, office: 35, etn: 30 }
+    const storm = { event: 3, office: 35, etn: 42 }
+
+    const page = async ({ states, contacts }) => {
+      const sent = []
+      const weatherService = {
+        allStates: async () => states,
+        sessionInfo: () => WeatherSessionInfo.make({ startedAt: F.now - 3600_000 }),
+        send: async (request, { to }) => { sent.push([WeatherRequest.wireText(request), to]); return null },
+      }
+      const { model } = F.makeModel({ host: new FakeWeatherHost({ weatherService, contacts }) })
+      model.now = F.now
+      const { page: build } = await WeatherScreenBuilder.build(WeatherBuildRequest.make({
+        weatherService,
+        preferredBotID: botID,
+        place: WeatherPlaceInput.searched(F.austin),
+        isRadioConnected: true,
+        isChannelSyncDone: false,
+        firmwareSupportsWeather: true,
+        now: F.now,
+        timeZone: F.timeZone,
+        contacts,
+        tables,
+      }))
+      model.builds = { [model.selectedPageID]: build }
+      return { model, sent, screen: new WeatherPageScreen({ model, opened: build }) }
+    }
+    const tap = async ({ model, screen }) => {
+      const status = screen.snapshot.alertStatus
+      await model.send(screen.alertsRequest({ for: status }), { to: screen.alertsBotID({ for: status }) })
+    }
+
+    const wxAus = contact(key(0x1d, 0x04), 'WX-AUS')
+    const wxSat = contact(key(0x02, 0x01), 'WX-SAT')
+    const quiet = listed(botID, [], F.now - 60_000)
+
+    // Another bot's gap: the request is worked out from that bot's state and goes to it.
+    const states = { [botID]: quiet, [otherID]: listed(otherID, [storm, tornado], F.now - 240_000) }
+    const others = await page({ states, contacts: [wxAus, wxSat] })
+    assert.equal(others.screen.snapshot.source.botID, botID)
+    assert.deepEqual(others.screen.snapshot.alertStatus, { kind: 'missedMessages', botID: otherID })
+    assert.equal(others.screen.alertsBotID({ for: others.screen.snapshot.alertStatus }), otherID)
+    assert.deepEqual(others.screen.missingWarnings, [], 'the listed rows stay the source\'s')
+    await tap(others)
+    assert.equal(others.sent[0][0], '>w TO.W.EWX.30')
+    assert.equal(others.sent[0][1].name, 'WX-SAT')
+
+    // What that bot refused is judged against its own list, which is older than the source's.
+    others.model.outcomes = {
+      '>w TO.W.EWX.30': {
+        outcome: WeatherRequestOutcome.notAvailable(0),
+        at: F.now - 120_000,
+        request: WeatherRequest.warning({ identity: 'TO.W.EWX.30' }),
+      },
+    }
+    assert.deepEqual(
+      others.screen.alertsRequest({ for: others.screen.snapshot.alertStatus }),
+      WeatherRequest.warning({ identity: 'SV.W.EWX.42' }),
+    )
+
+    // One only ever heard on the channel is asked by the two bytes its packets carry.
+    const heard = await page({ states, contacts: [wxAus] })
+    await tap(heard)
+    assert.deepEqual([...heard.sent[0][1].publicKey], [0x02, 0x01])
+
+    // The page's own bot first, when it has something outstanding too.
+    const own = await page({
+      states: { ...states, [botID]: { ...quiet, needsDigest: true } }, contacts: [wxAus, wxSat],
+    })
+    assert.equal(own.screen.alertsBotID({ for: own.screen.snapshot.alertStatus }), null)
+    await tap(own)
+    assert.equal(own.sent[0][0], '>d')
+    assert.equal(own.sent[0][1].name, 'WX-AUS')
   })
 
   it('a second call clears only the fingerprint it recorded', () => {

@@ -159,6 +159,10 @@ export const WeatherStateReducer = {
    * phone's clock and building on the bot's, so a margin absorbs the difference between the two
    * clocks and the minute the bot truncates `now` to. Nothing else: the bot keeps no answer
    * cache (spec §14, revision 2), so a digest is built when it is sent. Seconds.
+   *
+   * It also decides which numbering gaps a digest clears, except for the live answer to this
+   * phone's own request: that one was built after the request arrived, so it needs no margin for
+   * what was noticed before the send (spec §17.2, `WeatherListAsks`).
    */
   digestMargin: 2 * 60,
   /**
@@ -211,8 +215,11 @@ export const WeatherStateReducer = {
    * because an ETN is never reissued; a digest goes through the same build-time check as any
    * other; observations, forecasts and text already keep the newest by their own times; a
    * coverage statement has no time of its own, so it yields to one already held.
+   *
+   * `answersOwnRequest`: the message is a digest that answers a request of this phone's, and no
+   * gap was noticed since that request was first sent. It decides the numbering gap only.
    */
-  apply(message, { to, receivedAt, areaCentre = null }) {
+  apply(message, { to, receivedAt, areaCentre = null, answersOwnRequest = false }) {
     const seq = message.seq
     const fingerprint = WeatherStateReducer.fingerprint(message)
     const isLongSilence = to.lastHeardAt != null
@@ -239,6 +246,7 @@ export const WeatherStateReducer = {
 
     const changes = []
     let isOutOfOrder = false
+    let noticedGap = false
     if (state.lastSeq != null) {
       const lastSeq = state.lastSeq
       const forward = (seq - lastSeq) & 0xff
@@ -252,16 +260,19 @@ export const WeatherStateReducer = {
         case 'ahead':
           changes.push(WeatherStateChange.sequenceGap({ expected: (lastSeq + 1) & 0xff, received: seq }))
           markGap(state, receivedAt)
+          noticedGap = true
           state.lastSeq = seq
           break
         case 'behind':
           isOutOfOrder = true
           changes.push(WeatherStateChange.outOfOrder({ seq }))
           markGap(state, receivedAt)
+          noticedGap = true
           break
         default:
           changes.push(WeatherStateChange.sequenceRestart({ last: lastSeq, received: seq }))
           markGap(state, receivedAt)
+          noticedGap = true
           state.lastSeq = seq
           state.recentMessages = []
           break
@@ -306,7 +317,9 @@ export const WeatherStateReducer = {
         changes.push(removeWarning(message, { state, receivedAt, isOutOfOrder }))
         break
       case 'digest':
-        changes.push(applyDigest(message, { state, receivedAt, areaCentre }))
+        changes.push(applyDigest(message, {
+          state, receivedAt, areaCentre, answersOwnRequest: answersOwnRequest && !noticedGap
+        }))
         break
       case 'observations':
         changes.push(storeObservations(message, { state, receivedAt, source }))
@@ -1007,7 +1020,7 @@ function boundingBox(polygon) {
 
 // MARK: - Digest
 
-function applyDigest(digest, { state, receivedAt, areaCentre }) {
+function applyDigest(digest, { state, receivedAt, areaCentre, answersOwnRequest }) {
   if (state.digest != null && digest.now_min < state.digest.digest.now_min) {
     return WeatherStateChange.digestIgnoredOlder({ builtMinutes: digest.now_min })
   }
@@ -1060,13 +1073,22 @@ function applyDigest(digest, { state, receivedAt, areaCentre }) {
       ([, pending]) => pending.cancelledAt >= speaksBefore || !speaksFor(pending.warning)
     )
   )
-  if (state.gapDetectedAt != null) {
-    if (state.gapDetectedAt < speaksBefore) {
+  // Spec §17.2: which lists clear a numbering gap. One that may have been cut never does.
+  if (digest.entries.length < MeshWXWire.digestMayBeCutAt) {
+    // `state.warnings` is what is left after the list has ended what it can. An answer that leaves
+    // out a warning heard too close to its build time to end it proves nothing about the gap:
+    // either that warning's cancel was lost, or the list was built before the warning.
+    const isInDoubt = Object.values(state.warnings).some(
+      (stored) => !listed.has(identityKey(stored.warning))
+        && stored.receivedAt >= speaksBefore
+        && stored.warning.expires_min > digest.now_min
+        && speaksFor(stored.warning)
+    )
+    const settlesAsAnswer = answersOwnRequest && !isInDoubt
+    if (state.gapDetectedAt == null || settlesAsAnswer || state.gapDetectedAt < speaksBefore) {
       state.needsDigest = false
       state.gapDetectedAt = null
     }
-  } else {
-    state.needsDigest = false
   }
   state.digest = WeatherStoredDigest.make({ digest, receivedAt })
   state.missingFromDigest = missing

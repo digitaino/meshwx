@@ -58,18 +58,6 @@ async function boot() {
   const tables = await MeshWXTables.load(bundleLoader)
   const geometry = MeshWXGeometry.configure(bundleLoader)
 
-  const kv = new KeyValueStore()
-  const locationService = new LocationService()
-  // The traffic log goes into the same storage as the state, under its own key: it is a cache of
-  // what went past on the channel, and it is read by the Channel traffic screen (§17).
-  const weatherService = new WeatherService({
-    transport: null,
-    store: KeyValueWeatherStateStore.shared({ storage: kv }),
-    trafficLog: new WeatherTrafficLog({ storage: kv }),
-    tables,
-  })
-  const { createNotifications } = await import('../platform/notifications.js').catch(() => ({}))
-  const notifications = createNotifications?.() ?? null
   // On the dev server the page also tells the server what its radio link saw (`/__devlog`,
   // tools/dev-server.mjs): hardware is brought up in a tab nobody else can look into. The server
   // has to answer for that path before anything is posted to it — a downloaded copy of this folder
@@ -82,9 +70,24 @@ async function boot() {
     if (!devlogWanted) return
     fetch('/__devlog', { method: 'POST', body: JSON.stringify(entry), keepalive: true }).catch(() => {})
   }
+  const log = (m) => { console.info('[meshwx]', m); devlog({ log: String(m) }) }
+
+  const kv = new KeyValueStore()
+  const locationService = new LocationService()
+  // The traffic log goes into the same storage as the state, under its own key: it is a cache of
+  // what went past on the channel, and it is read by the Channel traffic screen (§17).
+  const weatherService = new WeatherService({
+    transport: null,
+    store: KeyValueWeatherStateStore.shared({ storage: kv }),
+    trafficLog: new WeatherTrafficLog({ storage: kv }),
+    tables,
+    log,
+  })
+  const { createNotifications } = await import('../platform/notifications.js').catch(() => ({}))
+  const notifications = createNotifications?.() ?? null
   const connection = new RadioConnection({
     weatherService, kv, location: locationService, notifications,
-    log: (m) => { console.info('[meshwx]', m); devlog({ log: String(m) }) },
+    log,
   })
   if (isLocal) {
     const names = (list) => (list ?? []).map((c) => c.name).filter((n) => /^WX-/i.test(n ?? ''))

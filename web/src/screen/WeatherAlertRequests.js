@@ -1,7 +1,7 @@
 // Port of MC1Services/Sources/MC1Services/Services/Weather/Screen/WeatherAlertRequests.swift
 
 import { MeshWXWarningIdentity } from '../meshwx/index.js'
-import { WeatherRequest } from '../weather/index.js'
+import { WeatherBotState, WeatherRequest } from '../weather/index.js'
 import { identityOrder, WeatherAlertPriority } from './WeatherAlerts.js'
 
 /**
@@ -20,9 +20,9 @@ function keySet(identities) {
 /**
  * Which request an alerts button sends (docs/MESHWX_UI.md §7.4, §12).
  *
- * Decided from the *source* bot's state alone: the bot the request goes to is the one whose gaps,
- * missing identities and upgrade markers the request can repair. Another bot's list says nothing
- * about what this one would send back.
+ * Decided from the state of the bot the request goes to alone (`source`): its gaps, missing
+ * identities and upgrade markers are the ones the request can repair. Another bot's list says
+ * nothing about what this one would send back. `now` decides which missing warnings still count.
  */
 export const WeatherAlertRequests = Object.freeze({
   /**
@@ -35,7 +35,7 @@ export const WeatherAlertRequests = Object.freeze({
    *   (`missingWarnings`).
    * - A gap with nothing known to be missing: `>d`, the list that says what is active.
    */
-  missedMessages({ source, placeCountyUGC, placeOffice, notAvailable = [], tables }) {
+  missedMessages({ source, placeCountyUGC, placeOffice, notAvailable = [], tables, now }) {
     if (Object.keys(source.pendingUpgrades ?? {}).length > 0) {
       if (placeCountyUGC != null) return WeatherRequest.warningsTouching({ ugc: placeCountyUGC })
       const upgrade = newestUpgrade(source)
@@ -45,7 +45,7 @@ export const WeatherAlertRequests = Object.freeze({
       return WeatherRequest.activeWarnings
     }
     return (
-      WeatherAlertRequests.missingWarnings({ source, placeOffice, notAvailable, tables }) ?? WeatherRequest.digest
+      WeatherAlertRequests.missingWarnings({ source, placeOffice, notAvailable, tables, now }) ?? WeatherRequest.digest
     )
   },
 
@@ -60,8 +60,8 @@ export const WeatherAlertRequests = Object.freeze({
    * not have since this list arrived (`notAvailable`) is passed over; once all have been, `>d`
    * asks for a list that no longer names them. With none the bundle can spell, `>w`.
    */
-  missingWarnings({ source, placeOffice, notAvailable = [], tables }) {
-    const missing = source.missingFromDigest ?? []
+  missingWarnings({ source, placeOffice, notAvailable = [], tables, now }) {
+    const missing = WeatherBotState.missingWarnings(source, { at: now })
     if (missing.length === 0) return null
     const spellable = []
     for (const identity of missing) {

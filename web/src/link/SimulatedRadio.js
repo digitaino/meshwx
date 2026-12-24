@@ -21,10 +21,11 @@ export const SIMULATED_WEATHER_SLOT = 31
  * @param {boolean} [options.withWeatherChannel] false to start without `#meshwx`, to try the
  *   prompt that adds it
  * @param {(message: string) => void} [options.log]
+ * @param {object} [options.feedPosition] the bridge's (`RemoteBotWeatherTransport`)
  * @returns {Promise<FakeRadioTransport>} ready to hand to a `MeshCoreSession`
  */
-export async function makeSimulatedRadio({ withWeatherChannel = true, log = () => {} } = {}) {
-  const bridge = new RemoteBotWeatherTransport({ clientID: 'web-simradio', log })
+export async function makeSimulatedRadio({ withWeatherChannel = true, log = () => {}, feedPosition } = {}) {
+  const bridge = new RemoteBotWeatherTransport({ clientID: 'web-simradio', log, feedPosition })
   const link = await bridge.linkState()
   if (!link?.bot) throw new Error('the development bridge is not answering')
 
