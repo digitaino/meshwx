@@ -19,13 +19,14 @@ parse a product.
 import json
 import logging
 import re
+from collections.abc import Iterator
 from datetime import timedelta, datetime, timezone
 from pathlib import Path
 
 from pyiem.nws.products import parser as pyiem_parser
 from pyiem.nws.ugc import UGC, UGCProvider
 
-from meshcore_weather.core.vtec_names import event_code, long_name
+from meshcore_weather.core.vtec_names import VTEC_NAMES, event_code, long_name
 from meshcore_weather.parser.pfm import TZ_ABBR_OFFSET
 from meshcore_weather.parser.weather import (
     EMWINProduct,
@@ -243,6 +244,11 @@ def _extract_headline_from_body(text: str) -> str:
     COUNTIES...", LUB's FFS of 2026-10-14, which pyIEM did not read), not
     cut at the end of its first line.
     """
+    return next(_body_headlines(text), "")
+
+
+def _body_headlines(text: str) -> Iterator[str]:
+    """Every ...TEXT... block of a product or segment, in order."""
     lines = text.splitlines()
     for i, line in enumerate(lines):
         s = line.strip()
@@ -254,8 +260,58 @@ def _extract_headline_from_body(text: str) -> str:
                 parts.append(nxt.strip())
             clean = " ".join(parts).strip(".").strip()
             if clean and not any(x in clean.lower() for x in ("www.", "http")):
-                return clean
-    return ""
+                yield clean
+
+
+# How a headline names an event when it is not by the event's long name (river
+# floods and marine fog go by the general name), and the names of a few events
+# the VTEC table does not have.
+_HEADLINE_ALIASES = {
+    "FL.W": "FLOOD WARNING", "FL.Y": "FLOOD ADVISORY", "FL.A": "FLOOD WATCH",
+    "FF.A": "FLOOD WATCH", "MF.Y": "DENSE FOG ADVISORY", "RP.S": "RIP CURRENT RISK",
+    "SR.A": "STORM WATCH", "CF.S": "COASTAL FLOOD STATEMENT", "LO.Y": "LOW WATER ADVISORY",
+}
+# Longest first, so that "WINTER STORM WARNING" is not read as a (marine)
+# storm warning, nor "COASTAL FLOOD ADVISORY" as a flood advisory.
+_EVENT_NAME_RE = re.compile(
+    r"\b(?:" + "|".join(sorted({re.escape(name.upper()) for _, name in VTEC_NAMES.values()}
+                               | set(_HEADLINE_ALIASES.values()), key=len, reverse=True)) + r")\b")
+
+
+def _events_named(headline: str) -> list[str]:
+    """The event names in a headline, in the order it gives them."""
+    return _EVENT_NAME_RE.findall(" ".join(headline.upper().split()))
+
+
+def _vtec_name(vtec) -> str:
+    return f"{vtec.phenomena}.{vtec.significance}"
+
+
+def _event_headline(seg, vtec, vtec_index: int) -> str:
+    """The headline of a segment that is about this event, or "".
+
+    A segment under several hazards has a headline for each, but not always
+    one for every VTEC line or in their order, so it is matched by the event's
+    name: a Coastal Flood Advisory went out as "HIGH SURF ADVISORY" when it
+    was taken by position. Two events of one name (tonight's and tomorrow's
+    Cold Weather Advisory) do go in VTEC order. A headline that names some
+    other hazard is only used where the segment has a single event.
+    """
+    headlines = list(seg.headlines or [])
+    key = _vtec_name(vtec)
+    names = {long_name(vtec.phenomena, vtec.significance).upper(), _HEADLINE_ALIASES.get(key)}
+    nth = sum(_vtec_name(v) == key for v in seg.vtec[:vtec_index])
+    # pyIEM leaves out a headline of 160 characters or more; the body has it.
+    for candidates in (headlines, list(_body_headlines(getattr(seg, "unixtext", "") or ""))):
+        named = [(h, _events_named(h)) for h in candidates]
+        mine = ([h for h, events in named if events and events[0] in names]
+                or [h for h, events in named if names.intersection(events)])
+        if mine:
+            return mine[min(nth, len(mine) - 1)]
+    if len(seg.vtec) == 1:
+        return headlines[0] if headlines else ""
+    general = headlines[vtec_index] if len(headlines) > vtec_index else ""
+    return "" if _events_named(general) else general
 
 
 def _vtec_headline(vtec, parsed, end: datetime | None, until_further_notice: bool) -> str:
@@ -471,8 +527,8 @@ def _segment_to_entry(
 
     `vtec` selects which of the segment's VTEC lines this entry describes
     (segments can carry more than one); None means "the first one", or the
-    non-VTEC path for products like SPS. `vtec_index` picks the matching
-    headline when the segment has one headline per event. `only_ugcs` keeps
+    non-VTEC path for products like SPS. `vtec_index` is its position among
+    them, for `_event_headline`. `only_ugcs` keeps
     a non-VTEC segment to the part of its area no newer issuance covers.
 
     Returns None if the event should be skipped (cancelled, expired, no
@@ -562,28 +618,31 @@ def _segment_to_entry(
     vertices = _polygon_from_sbw(seg.sbw)
     zones = [u for u in ugcs if len(u) == 6 and u[2] == "Z"]
 
-    # Headline: prefer pyIEM's canonical ...HEADLINE... block.
-    # Fall back to extracting ...TEXT... from the raw product if empty.
-    headlines = list(seg.headlines) if seg.headlines else []
-    if len(headlines) > vtec_index:
-        headline_raw = headlines[vtec_index]
-    else:
-        headline_raw = headlines[0] if headlines else ""
-    if not headline_raw:
-        # This segment's own headline first: in a product of several
-        # segments the first one in the text may be another area's.
-        headline_raw = (_extract_headline_from_body(getattr(seg, "unixtext", "") or "")
-                        or _extract_headline_from_body(prod.raw_text))
-    if not headline_raw and seg.vtec:
+    # Headline: the segment's own ...HEADLINE... block, for the event asked.
+    segment_text = getattr(seg, "unixtext", "") or ""
+    if seg.vtec:
+        headline_raw = _event_headline(seg, vtec, vtec_index)
+        if not headline_raw and len(seg.vtec) == 1:
+            headline_raw = _extract_headline_from_body(segment_text)
         # A watch county notification (WCN) or a TCV has no ...HEADLINE...:
         # say what it is from the VTEC line rather than "Active warning",
         # which was all `>wt` returned for a tornado watch.
-        headline_raw = _vtec_headline(vtec, parsed, None if expires_estimated else expires_at,
-                                      until_further_notice)
+        headline_raw = headline_raw or _vtec_headline(
+            vtec, parsed, None if expires_estimated else expires_at, until_further_notice)
+        if not headline_raw:
+            # The rest of the product last, and not another event's headline.
+            general = _extract_headline_from_body(prod.raw_text)
+            headline_raw = "" if _events_named(general) else general
+    else:
+        headline_raw = ((seg.headlines[0] if seg.headlines else "")
+                        or _extract_headline_from_body(segment_text)
+                        or _extract_headline_from_body(prod.raw_text))
     headline = _shorten_headline(headline_raw)
 
-    # Description: structured detail lines (Wind, Humidity, Timing, Impacts)
-    description = _extract_warning_description(prod.raw_text)
+    # Description: structured detail lines (Wind, Humidity, Timing, Impacts),
+    # of this segment. The product's first bullets are another area's when the
+    # event is in a later segment.
+    description = _extract_warning_description(segment_text or prod.raw_text)
 
     expiry_minutes = max(0, int((expires_at - now).total_seconds() / 60))
 

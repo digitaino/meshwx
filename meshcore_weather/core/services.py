@@ -340,33 +340,58 @@ class Outlook:
     def issued_at(self) -> datetime:
         return self.product.timestamp
 
+    @property
+    def text(self) -> str:
+        """The zone's own segment. An outlook has one for each group of zones
+        that share the same words; "" when none stands for this zone."""
+        return _hwo_segment(self.product.raw_text, self.zone)
+
     def summary_text(self) -> str:
-        return hwo_summary(self.product.raw_text)
+        return hwo_summary(self.text)
 
     def to_bytes(self) -> bytes | None:
         from meshcore_weather.protocol.encoders import encode_hwo
         issued_min = self.product.timestamp.hour * 60 + self.product.timestamp.minute
-        return encode_hwo(self.zone, self.product.raw_text, issued_min)
+        return encode_hwo(self.zone, self.text, issued_min)
+
+
+def _hwo_segments(text: str) -> list[tuple[set[str], str]]:
+    """(zones, text) of each segment of an outlook."""
+    from meshcore_weather.parser.weather import _expand_zone_ranges
+    # Without the dish's "\r\r\n" line ends, whose blank lines would cut a UGC
+    # list that wraps after its first line.
+    segments = ((_expand_zone_ranges(part.strip()), part) for part in text.replace("\r", "").split("$$"))
+    return [(zones, part) for zones, part in segments if zones]
+
+
+def _hwo_segment(text: str, zone: str) -> str:
+    """The segment whose UGC line lists `zone`. With the zone in none, the
+    only segment of an outlook that covers the zone's state: an office's zone
+    list can be newer than ours. Several segments, or another state's, would
+    be a guess, so ""."""
+    segments = _hwo_segments(text)
+    for zones, part in segments:
+        if zone in zones:
+            return part
+    if len(segments) == 1 and any(z[:2] == zone[:2] for z in segments[0][0]):
+        return segments[0][1]
+    return ""
 
 
 def outlook_for(store: WeatherStore, loc: dict) -> Outlook | None:
-    """Latest HWO covering the location's zone: first by the zone's office,
-    then any HWO whose UGC line lists the zone."""
-    from meshcore_weather.parser.weather import _expand_zone_ranges
+    """Newest HWO whose UGC lines list the location's zone, else the zone's
+    office's own when it can stand for the zone (`_hwo_segment`)."""
     zones = loc.get("zones") or []
     if not zones:
         return None
     zone = zones[0]
-    hwo = store._find_any_orig("HWO", store._build_origs(loc))
-    if hwo is None:
-        loc_zones = set(zones)
-        for prod in store._products.values():
-            if prod.product_type != "HWO":
-                continue
-            if loc_zones & _expand_zone_ranges(prod.raw_text):
-                if hwo is None or prod.timestamp > hwo.timestamp:
-                    hwo = prod
-    return Outlook(zone=zone, product=hwo) if hwo else None
+    newest_first = sorted((p for p in store._products.values() if p.product_type == "HWO"),
+                          key=lambda p: p.timestamp, reverse=True)
+    for prod in newest_first:
+        if any(zone in listed for listed, _ in _hwo_segments(prod.raw_text)):
+            return Outlook(zone=zone, product=prod)
+    prod = store._find_any_orig("HWO", store._build_origs(loc))
+    return Outlook(zone=zone, product=prod) if prod and _hwo_segment(prod.raw_text, zone) else None
 
 
 def hwo_summary(text: str) -> str:
@@ -697,20 +722,29 @@ def station_taf(store: WeatherStore, icao: str, max_age_h: int = 30) -> str | No
 # -- Rain observations (RWR) --------------------------------------------------------------
 
 
-_RAIN_WORDS = {"RAIN", "LGT RAIN", "HVY RAIN", "TSTORM", "T-STORM", "DRIZZLE", "SHOWERS", "SHOWER", "SNOW"}
-_SKY_WORDS = _RAIN_WORDS | {"SUNNY", "MOSUNNY", "PTSUNNY", "CLEAR", "MOCLDY", "PTCLDY", "CLOUDY",
-                            "FAIR", "FOG", "HAZE", "WINDY", "LGT", "HVY", "N/A", "NOT", "AVBL"}
+_RAIN_WORDS = ("RAIN", "DRIZZLE", "DRZL", "SHOWER", "TSTM", "TSTORM", "T-STORM")
+# A roundup row with rain in its SKY/WX column: the city, the whole phrase and
+# the temperature after it ("MARATHON       LGT RAIN  77  70  79 E10"). Columns
+# drift and run together ("WaycrossLGT RAIN  66", "LGT RAIN72"), so the phrase
+# is found by its words, before any number but a city's own ("RUCKER HELI 3",
+# "KNOX CITY 3NW"). "DRZL/FOG" is drizzle. Snow, flurries and mixed
+# precipitation are not rain.
+_RAIN_ROW_RE = re.compile(
+    r"^\W*(?P<city>(?:\D|(?<=\s)\d(?=(?:[NSEW]{1,3})?\s))*?)[*\s]*"
+    r"(?P<wx>(?:(?:LGT|HVY|FRZ)\s)?(?:RAIN|DRIZZLE|DRZL|SHOWERS?|TSTORM|T-STORM|TSTM))(?:/FOG)?"
+    r"(?:\s*(?P<temp>-?\d{1,3})(?!\d)|\s{2,}|\s*N/A|\s*$)", re.IGNORECASE)
 
 
 @dataclass
 class RainObs:
     zone: str
     state: str
-    cities: list[dict] = field(default_factory=list)   # name, state, rain_text, temp_f
+    cities: list[dict] = field(default_factory=list)   # name, state, rain_text, temp_f (None: not reported)
 
     def to_bytes(self) -> bytes | None:
         from meshcore_weather.protocol.encoders import encode_rain_cities, now_utc_minutes
-        return encode_rain_cities(self.zone, self.cities, now_utc_minutes())
+        return encode_rain_cities(
+            self.zone, [c for c in self.cities if c["temp_f"] is not None], now_utc_minutes())
 
 
 _STATE_NAMES = {
@@ -728,8 +762,9 @@ _STATE_NAMES = {
 
 
 def rain_for(store: WeatherStore, loc: dict | None = None, state: str | None = None) -> RainObs | None:
-    """Cities in the RWR roundups currently reporting precipitation, for the
-    location's state (or an explicit state)."""
+    """Cities in the RWR roundups currently reporting rain (drizzle, showers,
+    thunderstorms and freezing rain included, snow not), for the location's
+    state (or an explicit state)."""
     if state is None:
         zones = (loc or {}).get("zones") or []
         if not zones:
@@ -762,29 +797,14 @@ def rain_for(store: WeatherStore, loc: dict | None = None, state: str | None = N
                 in_table = False
                 continue
             up = s.upper()
-            if not any(k in up for k in _RAIN_WORDS):
+            # The words first: most rows have none, and the pattern is slow.
+            row = _RAIN_ROW_RE.match(s) if any(word in up for word in _RAIN_WORDS) else None
+            if row is None:
                 continue
-            parts = s.split()
-            if parts and parts[0].startswith("*"):
-                parts[0] = parts[0][1:]
-            city_parts: list[str] = []
-            wx = ""
-            temp = 60
-            for p in parts:
-                if p.upper() in _SKY_WORDS:
-                    wx = p
-                    break
-                if p.lstrip("-").isdigit():
-                    break
-                city_parts.append(p)
-            if wx in parts:
-                for tp in parts[parts.index(wx) + 1:]:
-                    if tp.lstrip("-").isdigit():
-                        temp = int(tp)
-                        break
-            name = place_name(" ".join(city_parts)).strip()
+            name = place_name(row["city"]).strip()
             if not name or name in seen:
                 continue
             seen.add(name)
-            rainy.append({"name": name, "state": state, "rain_text": wx or "rain", "temp_f": temp})
+            rainy.append({"name": name, "state": state, "rain_text": " ".join(row["wx"].split()),
+                          "temp_f": None if row["temp"] is None else int(row["temp"])})
     return RainObs(zone=zone, state=state, cities=rainy) if rainy else None

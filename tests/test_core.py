@@ -367,3 +367,66 @@ class TestStaleObservation:
         # A station with nothing in twelve hours: a neighbour, named.
         silent = _store_with(_metar_product(near, f"{near} 191553Z 25008KT 10SM CLR 21/12 A2995", age_min=35))
         assert services.raw_metar_for(silent, loc)[0] == near
+
+
+# -- Rain roundups and storm report wording ---------------------------------------------------
+
+
+ROUNDUP = """\
+ASUS44 KMAF 231800
+RWRMAF
+REGIONAL WEATHER ROUNDUP
+NATIONAL WEATHER SERVICE MIDLAND/ODESSA TX
+1200 PM CST WED DEC 23 2026
+
+TXZ061-231900-
+CITY           SKY/WX    TMP DP  RH WIND       PRES   REMARKS
+MARATHON       LGT RAIN  77  70  79 E10       29.95F
+MARFA          HVY RAIN  51  50  96 SE6       29.90F
+ALPINE         TSTM      60  58  93 S9        29.91F
+SANDERSON*     DRIZZLE   55  54  96 S3        29.92F
+PECOS          FRZ RAIN  31  30  96 N9        30.02F
+FT STOCKTON    RAIN     N/A N/A N/A SE7       30.02R
+WINK           LGT RAIN72  70  94 W10G18    29.58R
+OzonaLGT RAIN  66  65  95 CALM      29.78S
+HELI 3         RAIN      52  48  87 S3        30.07R
+GUADALUPE PASS LGT SNOW  28  27  96 W20       29.80F
+VAN HORN       SNOW      30  29  96 W9        29.80F
+BRENHAM        DRZL/FOG  67  67  99 CALM      29.54R VSB 1/4
+KNOX CITY 3NW  RAIN      65  48  54 W48G68    29.44F
+KERMIT         MIX PCPN  33  32  96 W9        29.80F
+MIDLAND        CLOUDY    50  45  81 S7        30.09F LGT RAIN
+$$
+"""
+
+
+def _roundup_store(text: str) -> WeatherStore:
+    store = WeatherStore()
+    store.ingest([{"filename": "A_ASUS44KMAF231800_C_KWIN_20261223180100_000001-3-RWRMAFTX.TXT",
+                   "raw_text": text.replace("\n", "\r\r\n")}])
+    return store
+
+
+def test_rain_keeps_the_whole_weather_phrase_and_leaves_snow_out():
+    from meshcore_weather.core import render_text, services
+    text = render_text.rain("in TX", services.rain_for(_roundup_store(ROUNDUP), state="TX"))
+    assert text == ("Rain in TX (11): Marathon lgt rain 77F; Marfa hvy rain 51F; Alpine tstm 60F; "
+                    "Sanderson drizzle 55F; Pecos frz rain 31F; Ft Stockton rain; Wink lgt rain 72F; "
+                    "Ozona lgt rain 66F; Heli 3 rain 52F; "
+                    "Brenham drzl 67F; Knox City 3nw rain 65F")
+
+
+def test_snow_alone_is_not_rain():
+    from meshcore_weather.core import render_text, services
+    snow = "\n".join(l for l in ROUNDUP.splitlines() if "RAIN" not in l and "TSTM" not in l and "DR" not in l)
+    ro = services.rain_for(_roundup_store(snow + "\n"), state="TX")
+    assert render_text.rain("in TX", ro) == "No rain reported in TX"
+
+
+def test_non_thunderstorm_wind_damage_is_wind_damage():
+    from types import SimpleNamespace
+    from meshcore_weather.core import render_text
+    events = ("Non-Tstm Wnd Dmg", "Tstm Wnd Dmg", "Non-Tstm Wnd Gst", "Tstm Wnd Gst")
+    sr = SimpleNamespace(entries=[{"event": e, "location": "Billings", "mag": "", "state": "MT"} for e in events])
+    assert render_text.storm_reports("in MT", sr, state="MT") == (
+        "4 storm reports in MT: Wind Dmg Billings x2; Wind Billings; T-Wind Billings")

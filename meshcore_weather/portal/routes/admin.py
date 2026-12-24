@@ -665,7 +665,7 @@ PUBLIC_COMMANDS = [
     {"cmd": "warn <city ST or ST>", "what": "active NWS watches, warnings and advisories", "example": "warn TX"},
     {"cmd": "storm <ST>", "what": "storm reports from the last 6 hours (hail, wind, tornado, flooding)",
      "example": "storm TX"},
-    {"cmd": "rain <ST>", "what": "rainfall totals reported by stations in the state", "example": "rain TX"},
+    {"cmd": "rain <ST>", "what": "where it is raining in the state (not snow)", "example": "rain TX"},
     {"cmd": "metar <ICAO>", "what": "the latest airport observation", "example": "metar KAUS"},
     {"cmd": "space", "what": "space weather: Kp, geomagnetic storm and solar alerts", "example": "space"},
     {"cmd": "status", "what": "notices from the station's operator, such as why data is late", "example": "status"},

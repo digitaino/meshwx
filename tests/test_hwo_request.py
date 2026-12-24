@@ -99,3 +99,69 @@ def test_hwo_with_no_outlook_is_not_available(monkeypatch):
 
     assert [m["name"] for m in msgs] == ["not_available"]
     assert msgs[0]["reason"] == v5.REASON_NO_DATA
+
+
+# -- Each zone gets its own segment -----------------------------------------------------------
+
+SEGMENTS = """\
+FLUS41 KAKQ 231938
+HWOAKQ
+Hazardous Weather Outlook
+National Weather Service Wakefield VA
+238 PM EST Wed Dec 23 2026
+
+MDZ021>025-NCZ012>017-VAZ048-
+060>062-241945-
+Dorchester-Louisa-
+
+.DAY ONE...Tonight
+Heavy rain inland.
+
+.SPOTTER INFORMATION STATEMENT...
+$$
+
+NCZ102-VAZ098-241945-
+Eastern Currituck-Virginia Beach-
+
+.DAY ONE...Tonight
+Tidal flooding on the coast.
+
+$$
+"""
+
+
+def _held(text: str = SEGMENTS, awips: str = "HWOAKQVA") -> WeatherStore:
+    """The outlook as the dish delivers it, with its CR CR LF line ends."""
+    store = WeatherStore()
+    store.ingest([{"filename": f"A_FLUS41KAKQ231938_C_KWIN_20261223193831_291478-1-{awips}.TXT",
+                   "raw_text": text.replace("\n", "\r\r\n")}])
+    return store
+
+
+def _loc(zone: str, wfo: str = "AKQ") -> dict:
+    return {"name": f"Somewhere, {zone[:2]}", "zones": [zone], "wfos": [wfo], "lat": 36.8, "lon": -76.0}
+
+
+def test_an_outlook_is_the_segment_that_lists_the_zone(monkeypatch):
+    store = _held()
+    for zone, words in (("VAZ048", "Heavy rain inland."), ("VAZ061", "Heavy rain inland."),   # a wrapped zone list
+                        ("VAZ098", "Tidal flooding on the coast."), ("NCZ102", "Tidal flooding on the coast.")):
+        assert services.outlook_for(store, _loc(zone)).summary_text().endswith(words), zone
+    monkeypatch.setattr(resolver, "resolve", lambda arg: _loc("VAZ098"))
+    body = "".join(m["text"] for m in _app(">hwo virginia beach va", store))
+    assert "Tidal flooding" in body and "Heavy rain" not in body
+
+
+def test_a_zone_in_a_later_segment_finds_a_neighbouring_offices_outlook():
+    assert "Tidal" in services.outlook_for(_held(), _loc("NCZ102", wfo="MHX")).summary_text()
+
+
+def test_a_zone_in_no_segment_is_not_given_another_areas_outlook(monkeypatch):
+    assert services.outlook_for(_held(), _loc("VAZ099")) is None
+    only = SEGMENTS.split("$$")[0] + "$$\n"
+    # One segment for the office stands for a zone of a state it covers (an
+    # office's list can be newer than the bot's), not for another state's.
+    assert "Heavy rain" in services.outlook_for(_held(only), _loc("VAZ099")).summary_text()
+    assert services.outlook_for(_held(only, "HWOAKQDE"), _loc("DEZ004")) is None
+    monkeypatch.setattr(resolver, "resolve", lambda arg: _loc("VAZ099"))
+    assert [m["name"] for m in _app(">hwo norfolk va", _held())] == ["not_available"]

@@ -322,8 +322,9 @@ def storm_reports(label: str, sr, state: str | None = None) -> str:
     items = []
     for e in sr.entries:
         ev = e["event"]
-        for k, v in _LSR_SHORT.items():
-            ev = ev.replace(k, v)
+        # Longest first: "Non-Tstm Wnd Dmg" contains "Tstm Wnd Dmg".
+        for k in sorted(_LSR_SHORT, key=len, reverse=True):
+            ev = ev.replace(k, _LSR_SHORT[k])
         town = place_name(_LSR_DIST_RE.sub("", " ".join(e["location"].split())).strip())
         st = (e.get("state") or "").strip().upper()
         where = f"{town} {st}" if st and state and st != state.upper() else town
@@ -400,7 +401,8 @@ def coverage(facts: dict, digest_minutes: int = 180) -> str:
 def rain(label: str, ro) -> str:
     if ro is None or not ro.cities:
         return _cap(f"No rain reported {label}")
-    items = [f"{place_name(c['name'])} {c['rain_text'].lower()} {c['temp_f']}F" for c in ro.cities]
+    items = [f"{place_name(c['name'])} {c['rain_text'].lower()}"
+             + ("" if c["temp_f"] is None else f" {c['temp_f']}F") for c in ro.cities]
     return fit_list(f"Rain {label} ({len(ro.cities)}): ", items)
 
 

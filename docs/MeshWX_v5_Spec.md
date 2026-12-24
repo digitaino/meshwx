@@ -1110,11 +1110,11 @@ except `>radar`, which then gets no reply).
 | `>f round rock tx`, `>f 78701`, `>f 78701-1234` | Forecast for a place or US ZIP the bot resolves | `f` 0 no forecast near it, 1 unknown place or ZIP |
 | `>f 35.687,-105.938` | Forecast at a coordinate | `f` 0 no forecast within 80 km |
 | `>afd EWX`, `>afd` | That office's forecast discussion (bare: the bot's home office), Text subject 1. An office code only | `a` 0 none, or an unknown office |
-| `>hwo`, `>hwo round rock tx` | The hazardous weather outlook for the bot's home or a place, Text subject 6 | `h` 0 none, 1 unknown place |
+| `>hwo`, `>hwo round rock tx` | The hazardous weather outlook for the bot's home or a place, Text subject 6. It is the part of the outlook that lists the zone; when no part does, an outlook with a single part is sent if that part covers the zone's state | `h` 0 none for that zone, 1 unknown place |
 | `>metar KAUS` | That station's own METAR from the last 120 minutes, Text subject 5, starting `METAR KAUS`. Never another station's | `m` 0 none |
 | `>taf KAUS` | That station's own TAF from the last 30 hours, Text subject 5, starting `TAF KAUS` (an amendment: `TAF KAUS AMD …`). Never another station's | `t` 0 none |
 | `>metar round rock tx`, `>taf 78701`, bare `>metar`, `>taf` | The nearest station with a report, of the five nearest within 150 km of the place (the bot's home when bare), Text subject 5, labelled with the station and its distance: `METAR (KGTU 15km) KGTU 151155Z …`, `(KGTU 15km) TAF KGTU …` (the TAF as the bulletin prints it, which may lack the word TAF). A METAR is from the last 120 minutes or, with none, the newest up to 12 hours old, labelled with its age: `METAR (KAUS 45km, 5h old) …`. At 0 km the distance is left out: `METAR KAUS …` | `m`/`t` 0 none, 1 unknown place |
-| `>storm TX`, `>rain TX` | Storm reports from the last 6 hours (at most 16) and rainfall totals for a state, Text subjects 3 and 4. The argument is a state code or name, or a place or ZIP, which stands for its state; bare, the bot's home state. "Nothing reported" is a Text answer, not a refusal | `s`, `r`: only the reasons every request can draw |
+| `>storm TX`, `>rain TX` | Storm reports from the last 6 hours (at most 16), and the places in a state that report rain, each with its weather and temperature (snow is not listed; a temperature the station did not report is left out), Text subjects 3 and 4. The argument is a state code or name, or a place or ZIP, which stands for its state; bare, the bot's home state. "Nothing reported" is a Text answer, not a refusal | `s`, `r`: only the reasons every request can draw |
 | `>space` | The space weather summary, Text subject 2 | `s` |
 | `>radar` | Radar (section 13): the zoom 0 tile around the bot's home point | `x` 0 no picture, 2 no radar, 4 sent in the last 5 minutes |
 | `>radar 30.270,-97.740` | The zoom 0 tile for a coordinate | `x` 0, 2, 4 |
@@ -1909,7 +1909,7 @@ forecast <city ST | ZIP>         the next days, one line each
 warn [city ST | ZIP | ST]        active watches, warnings and advisories (nothing: the country)
 outlook <city ST | ZIP>          hazardous weather outlook
 storm [ST | city ST]             storm reports, last 6 hours (nothing: the bot's home state)
-rain [ST | city ST]              rainfall totals (nothing: the bot's home state)
+rain [ST | city ST]              where it is raining, not snow (nothing: the bot's home state)
 metar <ICAO | city ST | ZIP>     latest airport observation
 taf <ICAO | city ST | ZIP>       terminal aerodrome forecast
 radar [city ST | ZIP]            what the radar shows around a place, in words (nothing: the bot's home)

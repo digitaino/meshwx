@@ -1,5 +1,6 @@
 """Regression tests for pyIEM-backed warning extraction."""
 
+import zlib
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -198,3 +199,71 @@ def test_a_product_pyiem_rejects_is_logged_and_still_carried_by_the_fallback(mon
     assert {w["vtec_phenomenon"] for w in again} == {"WI", "HT"}
     assert not [r for r in caplog.records if "pyIEM parse failed" in r.getMessage()]
     warnings_mod._parsed_cache.clear()
+
+
+# -- The words of a warning are its own segment's -------------------------------------------
+
+
+def _npw(*segments: tuple[list[str], str, list[str]]) -> tuple[WeatherStore, datetime]:
+    """A store with one NPW of these (vtec events, zones, body lines) segments."""
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    begin, end = now.strftime("%y%m%dT%H%MZ"), (now + timedelta(hours=8)).strftime("%y%m%dT%H%MZ")
+    stamp = f"{now:%I%M %p} UTC {now:%a %b %d %Y}"
+    # The parse cache goes by filename.
+    seq = zlib.crc32(repr(segments).encode()) % 1_000_000
+    lines = [f"WWUS75 KABQ {now:%d%H%M}", "NPWABQ", "", "URGENT - WEATHER MESSAGE",
+             "National Weather Service Albuquerque NM", stamp, ""]
+    for events, zones, body in segments:
+        lines += [f"{zones}-{now + timedelta(hours=8):%d%H%M}-",
+                  *(f"/O.NEW.KABQ.{ev}.{begin}-{end}/" for ev in events), "Somewhere-", stamp, "", *body, "", "$$", ""]
+    store = WeatherStore()
+    store.ingest([{"filename": f"A_WWUS75KABQ{now:%d%H%M}_C_KWIN_{now:%Y%m%d%H%M%S}_{seq:06d}-1-NPWABQNM.TXT",
+                   "raw_text": "\r\r\n".join(lines)}])
+    return store, now
+
+
+TWO_AREAS = (
+    (["CW.Y.0008"], "NMZ226", ["...COLD WEATHER ADVISORY IN EFFECT UNTIL 8 AM MST THURSDAY...", "",
+                               "* WHAT...Wind chills as low as 9 below.", "", "* WHERE...South Central Mountains."]),
+    (["EC.W.0003"], "NMZ215", ["...EXTREME COLD WARNING IN EFFECT UNTIL 8 AM MST THURSDAY...", "",
+                               "* WHAT...Wind chills as low as 13 below.", "", "* WHERE...Glorieta Mesa."]),
+)
+
+
+def test_a_warning_in_a_later_segment_has_its_own_description():
+    """The description was read from the whole product, which stops at the end
+    of the first segment, so `>wt EC.W.ABQ.3` described the mountains next door."""
+    store, now = _npw(*TWO_AREAS)
+    by_event = {w["vtec_phenomenon"]: w for w in extract_active_warnings(store, now=now)}
+    assert by_event["EC"]["description"] == "WHAT: Wind chills as low as 13 below.\nWHERE: Glorieta Mesa."
+    assert by_event["CW"]["description"] == "WHAT: Wind chills as low as 9 below.\nWHERE: South Central Mountains."
+
+
+def _headlines(events: list[str], *headlines: str) -> dict[str, str]:
+    store, now = _npw((events, "NMZ226", [*headlines, "", "* WHAT...Weather."]))
+    return {f"{w['vtec_phenomenon']}.{w['vtec_significance']}.{w['vtec_etn']}": w["headline"]
+            for w in extract_active_warnings(store, now=now)}
+
+
+def test_a_headline_is_matched_to_its_event_not_to_its_place_in_the_list():
+    got = _headlines(["CF.Y.0005", "SU.W.0002", "SR.W.0001", "WS.W.0004"],
+                     "...HIGH SURF WARNING IN EFFECT UNTIL 9 PM MST...",
+                     "...WINTER STORM WARNING IN EFFECT UNTIL 8 PM MST...",
+                     "...COASTAL FLOOD ADVISORY IN EFFECT UNTIL 7 PM MST...",
+                     "...STORM WARNING IN EFFECT UNTIL 6 PM MST...")
+    assert got == {"SU.W.2": "HIGH SURF WARNING til 9 PM MST", "WS.W.4": "WINTER STORM WARNING til 8 PM MST",
+                   "CF.Y.5": "COASTAL FLOOD ADVISORY til 7 PM MST", "SR.W.1": "STORM WARNING til 6 PM MST"}
+
+
+def test_an_event_without_a_headline_does_not_borrow_another_events():
+    got = _headlines(["SU.Y.0010", "GL.W.0007"], "...HIGH SURF ADVISORY IN EFFECT UNTIL 9 PM MST...")
+    assert got["SU.Y.10"] == "HIGH SURF ADVISORY til 9 PM MST"
+    assert got["GL.W.7"].startswith("Gale Warning until ")
+
+
+def test_a_headline_too_long_for_pyiem_is_still_found():
+    places = " ".join(["SOUTH FACING SHORES OF THE ISLANDS AND"] * 5) + " LANAI"
+    got = _headlines(["SU.Y.0010", "RP.S.0007"], f"...HIGH SURF ADVISORY FOR {places}...",
+                     "...HIGH RIP CURRENT RISK IN EFFECT UNTIL 9 PM MST...")
+    assert got["SU.Y.10"].startswith("HIGH SURF ADVISORY FOR SOUTH FACING") and got["SU.Y.10"].endswith("LANAI")
+    assert got["RP.S.7"] == "HIGH RIP CURRENT RISK til 9 PM MST"
