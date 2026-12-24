@@ -20,7 +20,7 @@ from meshcore_weather.meshcore import delivery, health
 from meshcore_weather.meshcore import radio as radio_mod
 from meshcore_weather.meshcore.delivery import (
     DeliveryTracker, Outbound, batch_summary, build_channel_data_payload, build_channel_payload,
-    echo_visible, packet_hash,
+    echo_visible, max_reported_raw, packet_hash,
 )
 from meshcore_weather.meshcore.radio import MeshcoreRadio
 
@@ -58,8 +58,46 @@ def test_a_datagram_of_157_bytes_can_be_echoed_and_one_of_158_cannot():
         payload = build_channel_data_payload(SECRET, 0xFF10, bytes(n))
         assert echo_visible(len(payload)) is seen, n
         assert echo_visible(len(payload), 3) is seen, n             # three-byte hashes too
+        assert echo_visible(len(payload), max_raw=max_reported_raw("v1.17.1")) is seen, n
     assert len(build_channel_data_payload(SECRET, 0xFF10, bytes(157))) == 163
     assert len(build_channel_data_payload(SECRET, 0xFF10, bytes(158))) == 179
+
+
+def test_a_region_scope_costs_the_echo_four_bytes():
+    """167 raw bytes come back as 171: over a 172-byte frame less three, and
+    inside the 176 bytes of firmware v1.16.0."""
+    payload = len(build_channel_data_payload(SECRET, 0xFF10, bytes(157)))
+    assert not echo_visible(payload, scoped=True)
+    assert echo_visible(payload, scoped=True, max_raw=max_reported_raw("v1.16.0"))
+    assert not echo_visible(payload + 16, max_raw=max_reported_raw("v1.16.0"))
+
+
+@pytest.mark.parametrize("ver, raw", [
+    ("v1.16.0", 173), ("v1.17.1-abc1234", 173), ("1.16", 173), ("v2.0.0", 173),
+    ("v1.15.0", 169), ("v1.9.1", 169), ("homebrew", 169), ("", 169), (None, 169),
+])
+def test_the_frame_is_read_off_the_firmware_version(ver, raw):
+    assert max_reported_raw(ver) == raw
+
+
+def test_the_node_scope_is_read_off_our_own_echoes(fast, monkeypatch):
+    payload = build_channel_data_payload(SECRET, 0xFF10, bytes(157))
+    r = MeshcoreRadio()
+    monkeypatch.setattr(radio_mod, "delivery_tracker", fast)
+    assert r._can_echo(payload) and r._can_echo(None)
+    scoped = bytes([0x18, 1, 2, 3, 4, 0x41, 0xAB, 0xBA])              # TRANSPORT_FLOOD GRP_DATA
+    fast.on_rx_log(scoped + payload)
+    assert not fast.scoped                                             # somebody else's packet says nothing
+
+    async def go():
+        ob = _ob([], h=packet_hash(6, payload))
+        task = fast.track(ob)
+        fast.on_rx_log(scoped + payload)
+        await task
+    asyncio.run(go())
+    assert fast.scoped and not r._can_echo(payload)
+    r.device = {"ver": "v1.17.1"}
+    assert r._can_echo(payload)
 
 
 def test_a_channel_message_within_the_text_budget_can_be_echoed():
@@ -383,15 +421,101 @@ def test_the_text_budget_is_bytes(monkeypatch):
 # -- answering a relayed request ---------------------------------------------------------
 
 
-def test_an_answer_to_a_relayed_request_waits_and_a_direct_one_does_not(monkeypatch):
+def test_an_answer_waits_for_the_repeaters(monkeypatch):
     monkeypatch.setattr(settings, "relayed_reply_delay_s", 1.0)
-    assert reply_not_before(0, 100.0) == 100.0
-    assert reply_not_before(None, 100.0) == 100.0
-    for hops in (1, 3):
-        t = reply_not_before(hops, 100.0)
-        assert 101.0 <= t <= 101.5
+    for _ in range(20):
+        assert 101.0 <= reply_not_before(100.0) <= 101.5
     monkeypatch.setattr(settings, "relayed_reply_delay_s", 0.0)
-    assert reply_not_before(2, 100.0) == 100.0
+    assert reply_not_before(100.0) == 100.0
+
+
+@pytest.mark.parametrize("hops", [None, 0, 1, 3])
+def test_every_request_waits_however_it_came(monkeypatch, tmp_path, hops):
+    """Heard direct or through repeaters, as a datagram or as typed text."""
+    from meshcore_weather import main as main_mod
+    from meshcore_weather.main import WeatherBot
+    from meshcore_weather.protocol import v5
+    from tests.test_console import ChannelFakeRadio
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(settings, "tx_enabled", True)
+    monkeypatch.setattr(settings, "relayed_reply_delay_s", 1.0)
+    monkeypatch.setattr(settings, "reply_mode", "channel")
+    waits = []
+
+    async def note(t):
+        waits.append(t - time.monotonic())
+
+    class Responder:
+        async def handle_request(self, text, key, ev=None, not_before=0.0, again=False, earlier=None):
+            await note(not_before)
+            return "1 packet(s), 20 B"
+
+    monkeypatch.setattr(main_mod, "wait_until", note)
+    bot = WeatherBot()
+    bot.radio = ChannelFakeRadio()
+    bot.radio.public_key = "1d04" + "00" * 30
+    bot._broadcaster = Responder()
+
+    async def go():
+        await bot._handle_channel_request(v5.Request(
+            seq=1, bot=0x041D, sender_prefix="aabbccddeeff", ts=1789660000, text=">d"), hops)
+        await bot._handle_channel_message(str(bot.radio.channel_idx), "Tommy", "help", hops)
+    asyncio.run(go())
+    assert len(waits) == 2 and all(0.8 < w <= 1.5 for w in waits)
+
+
+# -- an answer sent afresh replaces the last one's echo resends ------------------------------
+
+
+def test_a_superseded_packet_is_not_resent(fast):
+    sends, ev, other = [], {"id": 1}, {"id": 2}
+
+    async def go():
+        a, b = _ob(sends, h="aa" * 8, ev=ev), _ob(sends, h="bb" * 8, ev=ev)
+        c = _ob(sends, h="cc" * 8, ev=other)
+        tasks = [fast.track(o) for o in (a, b, c)]
+        await asyncio.sleep(0)
+        assert fast.supersede(ev) == 2 and fast.supersede(ev) == 0 and fast.supersede(None) == 0
+        assert fast.heard("aa" * 8)                    # a resend already queued for the air stays home
+        await asyncio.gather(*tasks)
+        return a, b, c
+    a, b, c = asyncio.run(go())
+    assert a.skipped == b.skipped == delivery.SUPERSEDED and a.attempts == 1
+    assert sends == [1] and c.attempts == 2            # only the other answer's packet went again
+
+
+def test_a_resend_waiting_for_the_air_is_superseded_too(fast):
+    ev = {"id": 1}
+
+    async def go():
+        gate = asyncio.Event()
+
+        async def resend(attempt):
+            await gate.wait()
+            return None if fast.heard("ab" * 8) else True
+        ob = Outbound(kind="channel_data", hash="ab" * 8, resend=resend, window_s=0.02, ev=ev)
+        task = fast.track(ob)
+        await asyncio.sleep(0.06)
+        assert fast.supersede(ev) == 1
+        gate.set()
+        await task
+        return ob
+    ob = asyncio.run(go())
+    assert ob.attempts == 1 and ob.skipped == delivery.SUPERSEDED
+
+
+def test_a_resend_already_handed_to_the_radio_is_waited_for(fast):
+    ev = {"id": 1}
+
+    async def go():
+        async def resend(attempt):
+            assert fast.supersede(ev) == 1             # past its last check: it goes out
+            return True
+        ob = Outbound(kind="channel_data", hash="ab" * 8, resend=resend, window_s=0.05, ev=ev)
+        await asyncio.wait_for(fast.track(ob), 2)
+        return ob
+    ob = asyncio.run(go())
+    assert ob.attempts == 2 and ob.skipped is None and DeliveryTracker.outcome(ob)["result"] == "no_echo"
 
 
 @pytest.mark.asyncio

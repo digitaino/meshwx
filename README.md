@@ -718,7 +718,7 @@ box) and `deploy/pi.env.example` (receiver Pi) are starting points.
 | `MCW_SCOPE_URL` | *(empty)* | CoreScope instance to ask who heard a packet; empty = off |
 | `MCW_SCOPE_MODE` | `stats` | `stats` records the observers; `decide` also skips a resend CoreScope saw repeated |
 | `MCW_SCOPE_MIN_OBSERVERS` | `1` | Observers of a repeated copy needed before it counts |
-| `MCW_RELAYED_REPLY_DELAY_S` | `1.0` | An answer to a request that came through repeaters waits this long plus up to half as much again, so it does not go out while the request is still being passed on; `0` = at once |
+| `MCW_RELAYED_REPLY_DELAY_S` | `1.0` | An answer on the channel waits this long after its request, plus up to half as much again, so it does not go out while the request is still being passed on; `0` = at once |
 | `MCW_DM_REPLY_DELAY_S` | `2.0` | A DM reply's first try leaves at least this long after its request arrived |
 | `MCW_DM_COPY_WINDOW_S` | `120` | A DM with the same sender and text within this many seconds of the first is a copy of that request |
 | `MCW_DM_COPY_RETAIN_S` | `1800` | A DM with the same sender, timestamp and text within this many seconds is a copy |

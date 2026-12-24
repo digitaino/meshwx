@@ -38,7 +38,9 @@ Every reply costs the mesh. Budgets, all enforced before a reply is built:
   tried at most 3 times (attempts 0 and 1, then 2 by flood). A failed reply
   goes again only when a resend of its request arrives;
 - a `>` request sent again, by datagram or by DM, is answered again only
-  12 s after the last answer went out;
+  7 s (datagram) or 12 s (DM) after the last answer went out; the first
+  resend of a request passes the radar window and the sweep cooldown,
+  never the budget below;
 - app `>` requests: one per sender per 2 s, and 240 answer packets per hour
   across all senders (packets, not requests). A `>` request sent as a DM
   first passes the text limits above and counts against them; a Request

@@ -13,7 +13,9 @@ from pathlib import Path
 from meshcore_weather.config import settings
 from meshcore_weather.emwin.fetcher import create_source
 from meshcore_weather.geodata import resolver, zip_code
-from meshcore_weather.meshcore.delivery import DM_MAX_BYTES, DmReply, DmRequests, clip_bytes, dm_outbox
+from meshcore_weather.meshcore.delivery import (
+    DM_MAX_BYTES, DmReply, DmRequests, clip_bytes, delivery_tracker, dm_outbox,
+)
 from meshcore_weather.meshcore.radio import MeshcoreRadio
 from meshcore_weather.nlp import is_conversation, parse_intent, strip_mentions
 from meshcore_weather.core.pages import split_pages
@@ -91,17 +93,17 @@ def channel_fit(text: str, budget: int) -> str:
     return cut.rstrip(" ;|,") + note
 
 
-def reply_not_before(hops: int | None, t0: float | None = None) -> float:
+def reply_not_before(t0: float | None = None) -> float:
     """When the answer to a request heard at `t0` (time.monotonic) may go
-    out. A request that came through repeaters is still being passed on
-    when it reaches us, and an answer sent straight away goes out under the
-    repeaters' own copies of it: on 1 October 12 of 35 answers sent within a
-    third of a second of a relayed request lost their first copy, and none
-    of the 8 sent later did. A request heard direct (or of unknown route) is
-    answered at once."""
+    out. The repeaters near us are still passing the request on when it
+    reaches us, whether it came through one of them or straight from the
+    phone, and an answer sent at once goes out under their copies of it: on
+    1 October 12 of 35 answers sent within a third of a second of a relayed
+    request lost their first copy, and none of the 8 sent later did; of
+    requests heard direct, 7 of 15 answers sent within 0.7 s did."""
     t0 = time.monotonic() if t0 is None else t0
     delay = settings.relayed_reply_delay_s
-    if not hops or delay <= 0:
+    if delay <= 0:
         return t0
     return t0 + delay + random.uniform(0, delay / 2)
 
@@ -648,7 +650,7 @@ class WeatherBot:
             logger.info("Channel command from %s: no DM path, replying on our channel (flood)", sender)
         else:
             logger.info("Channel command from %s: reply_mode=channel, replying on our channel (flood)", sender)
-        await wait_until(reply_not_before(hops, (req or {}).get("_t0")))
+        await wait_until(reply_not_before((req or {}).get("_t0")))
         ev = traffic_log.record("reply_channel", text=chunk, chars=len(chunk), req=req, sender=sender,
                                 command=command, location=location, ok=settings.tx_enabled)
         sent = await self.radio.send_channel_message(self.radio.channel_idx, chunk, ev=ev)
@@ -730,7 +732,7 @@ class WeatherBot:
         # that falls back to a DM does not get the answer twice.
         async with self._dm_requests.lock(prefix):
             dreq, how = self._dm_requests.match(prefix, request.ts, text, now)
-            action = self._copy_action(dreq, now) if how else None
+            action = self._copy_action(dreq, now, "channel_data") if how else None
         if how:
             await self._handle_dm_copy(dreq, how, action, prefix, sender_name, text,
                                        request.ts, now, transport="channel_data",
@@ -797,12 +799,21 @@ class WeatherBot:
         return last.request
 
     # A `>` request is answered with channel datagrams, which carry no ACK, so
-    # a copy of one cannot wait for a confirmation. Apps resend automatically
-    # 5-6 s apart; the iOS weather tool asks again after 15 s of silence. A
-    # copy is answered again only this long after the last answer went out.
-    APP_COPY_GAP_S = 12
+    # a copy of one cannot wait for a confirmation: it is answered again only
+    # this long after the last answer went out. A datagram is sent again once,
+    # by a weather app that heard no answer for 10 s, so its gap is short
+    # enough to let that one through. A DM is also sent again by the phone's
+    # own chat retry, 5-6 s apart, when only the ACK was lost; the weather
+    # tool asks again by DM after 15 s. The longer gap tells the two apart.
+    APP_COPY_GAP_S = 7
+    APP_DM_COPY_GAP_S = 12
+    # The bot's own echo resend goes out about when the app's resend arrives.
+    # When that repeat of the whole answer left this recently, the two crossed:
+    # the phone sent its copy before it could hear it. No longer than a packet
+    # needs to cross: this copy is the only one an app sends.
+    APP_COPY_CROSSED_S = 1.5
 
-    def _copy_action(self, dreq, now: float) -> str:
+    def _copy_action(self, dreq, now: float, transport: str = "dm") -> str:
         """What a copy of `dreq` gets, decided and claimed under the sender's
         lock: "answer" (it was never answered: answer it now), "redeliver"
         (the same reply again), or the reason it gets nothing."""
@@ -815,8 +826,12 @@ class WeatherBot:
         if state == "app":
             if dreq.app_done_at is None:
                 return "app answer still going out"
-            if now - dreq.app_done_at < self.APP_COPY_GAP_S:
+            gap = self.APP_DM_COPY_GAP_S if transport == "dm" else self.APP_COPY_GAP_S
+            if now - dreq.app_done_at < gap:
                 return f"app answer went out {now - dreq.app_done_at:.0f} s ago"
+            repeated = delivery_tracker.resent_at(dreq.answer_ev)
+            if repeated is not None and now - repeated < self.APP_COPY_CROSSED_S:
+                return f"app answer sent again {now - repeated:.0f} s ago"
             dreq.state = "building"
             return "answer"
         if state == "replied":
@@ -847,6 +862,10 @@ class WeatherBot:
                            reason=f"copy {dreq.copies}, {how}, +{gap:.0f} s: {action}")
         self.dm_outbox.note_copy(dreq.reply)
         if action == "answer":
+            # The app's own resend repeats the timestamp: that phone heard no
+            # answer. The same words under a new timestamp are a person asking
+            # again, and meet the radar window and the sweep cooldown.
+            dreq.resent = how == "same timestamp"
             if answer is not None:
                 await answer(dreq)
                 return
@@ -1009,7 +1028,7 @@ class WeatherBot:
                                      text=text[:40], transport=transport, hops=hops)
         # From now, not from `req`: a later copy of the request arrives with
         # the first copy's event and is as fresh on the air as the first was.
-        not_before = reply_not_before(hops)
+        not_before = reply_not_before()
         if not self._broadcaster:
             traffic_log.record("dropped", reason="broadcasts off: no data channel", req=req, sender=sender_name)
             if dreq is not None:
@@ -1021,7 +1040,13 @@ class WeatherBot:
         # outcome (echo, observers) lands on it; the feed used to show only the request, as if
         # the bot had never answered. A refusal turns the row into the dropped it is.
         rev = traffic_log.record("reply_data", req=req, sender=sender_name, transport="channel_data")
-        outcome = await self._broadcaster.handle_request(text, sender_key, ev=rev, not_before=not_before)
+        # A resend of a request whose answer was lost passes the radar window
+        # and the sweep cooldown, once per request; and what it brings takes
+        # the place of the lost answer's own pending echo resend.
+        again = dreq is not None and dreq.resent and not dreq.window_skipped
+        outcome = await self._broadcaster.handle_request(
+            text, sender_key, ev=rev, not_before=not_before, again=again,
+            earlier=dreq.answer_ev if dreq is not None else None)
         logger.info("App request from %s: %s -> %s", sender_name, text[:40], outcome)
         # "already resent": a `>part` whose every packet went out again in the
         # last 30 seconds (spec 14.5). Nothing was sent, so the row is the
@@ -1044,6 +1069,11 @@ class WeatherBot:
                                ok=m is not None, push=True)
             if dreq is not None:
                 dreq.app_done_at = self._clock()
+                # An answer the radio did not take, or a "busy", is not the one
+                # the phone may have lost, and leaves the resend its pass.
+                if m is not None and int(m.group(1)) > 0:
+                    dreq.answer_ev = rev
+                    dreq.window_skipped = dreq.window_skipped or again
 
     def _is_admin(self, pubkey_prefix: str) -> bool:
         admin = settings.admin_key.lower().strip()

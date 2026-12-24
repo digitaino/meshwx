@@ -76,7 +76,8 @@ again. The bot should do the same, with a budget.
    newest-first order instead and asked for 300 packets, about 450 kB a
    time. Since 2026-10-01 it asks by hash, below.)
 8. **What the node reports.** The stock companion firmware pushes a heard
-   packet to the app only when it fits its 172-byte serial frame with three
+   packet to the app only when it fits its serial frame (176 bytes since
+   firmware v1.16.0, 172 before it) with three
    bytes to spare (`examples/companion_radio/MyMesh.cpp`, `len + 3 <=
    MAX_FRAME_SIZE`). A repeater's copy of a GRP_DATA datagram is header,
    path byte, one 2-byte hash and the payload; the payload is 3 bytes plus
@@ -234,8 +235,10 @@ node's own ACK, and one of the pair was often lost. A copy of `more` got
   page is confirmed.
 - **`>` requests, by datagram or by DM.** Their answer is channel datagrams,
   which carry no ACK. A copy is answered again only when the last answer
-  finished going out at least 12 s before (apps resend automatically 5 to
-  6 s apart; the iOS weather tool asks again after 15 s of silence). The app
+  finished going out at least 7 s before for a datagram (the weather tools
+  send it again once, after 10 s of silence) and 12 s for a DM (chat apps
+  resend automatically 5 to 6 s apart; the iOS weather tool asks again by DM
+  after 15 s). The new answer drops the last one's pending echo resends. The app
   request limits still apply. Since spec revision 6 the request itself
   normally arrives as a datagram too (spec 7B): it carries the sender's own
   key prefix and timestamp, so it lands on the same copy record a DM from
@@ -299,18 +302,20 @@ This is optional, and weather data never depends on it.
   heard back, and how many more CoreScope saw repeated.
 - Settings: Text Bot has "Resend if not heard, max" (0 measure only, 1, 2),
   "Echo window (s)", the per-hour budget and the wait before answering a
-  relayed request; System › Settings has the CoreScope URL, mode and
+  request; System › Settings has the CoreScope URL, mode and
   minimum observers.
 
-### Answering a relayed request
+### The wait before an answer
 
-A request that came through repeaters is still being passed on when it
-reaches the bot. On 2026-10-01, 12 of 35 answers sent within a third of a
-second of such a request lost their first copy, and none of the 8 sent
-later did; all 13 resends of small packets that day were for this. So an
-answer to a request heard at one hop or more waits
+A request is still being passed on by the repeaters when it reaches the bot,
+whether it came through one of them or straight from the phone. On
+2026-10-01, 12 of 35 answers sent within a third of a second of such a request lost their first copy, and none of the 8 sent
+later did; all 13 resends of small packets that day were for this. Of
+the single-packet answers to requests heard direct, 8 of 15 sent within 0.7 s
+were echoed first time, against 17 of 19 of all others. So an answer on the
+channel waits
 `MCW_RELAYED_REPLY_DELAY_S` (1 s) plus up to half as much again at random
-(`main.reply_not_before`); one heard direct goes at once.
+(`main.reply_not_before`), however the request came.
 
 ### Configuration
 
@@ -322,7 +327,7 @@ MCW_MESH_QUIET_S=600            # no repeat heard from anyone this long: no rese
 MCW_SCOPE_URL=                  # e.g. https://scope.digitaino.com
 MCW_SCOPE_MODE=stats            # stats | decide
 MCW_SCOPE_MIN_OBSERVERS=1       # observers of a REPEATED copy before decide mode skips a resend
-MCW_RELAYED_REPLY_DELAY_S=1.0   # an answer to a request that came through repeaters waits this (+ up to half)
+MCW_RELAYED_REPLY_DELAY_S=1.0   # an answer on the channel waits this after its request (+ up to half)
 MCW_DM_REPLY_DELAY_S=2.0        # a DM reply's first try, at least this long after its request
 MCW_DM_COPY_WINDOW_S=120        # same sender and text within this of the first copy: a copy
 MCW_DM_COPY_RETAIN_S=1800       # same sender, timestamp and text within this: a copy

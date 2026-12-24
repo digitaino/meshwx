@@ -465,6 +465,44 @@ async def test_one_sweep_every_five_minutes_across_all_senders(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("ask", [">wmap", ">wmap TX"])
+async def test_a_resend_passes_the_cooldown_but_not_the_budget(monkeypatch, ask):
+    from meshcore_weather.config import settings
+    r, sent = _responder(monkeypatch, [_warning("TO", "W", ["TXC453"])])
+    await r.handle_request(ask, "a")
+    await r.handle_request(ask, "b")
+    assert len(_sweep_of(sent)) == 1 and v5.decode(sent[-1])["reason"] == v5.REASON_RATE_LIMITED
+    await r.handle_request(ask, "c", again=True)
+    assert len(_sweep_of(sent)) == 2
+    monkeypatch.setattr(settings, "app_packets_per_hour", len(r._sent))
+    await r.handle_request(ask, "d", again=True)
+    assert len(_sweep_of(sent)) == 2 and v5.decode(sent[-1])["reason"] == v5.REASON_RATE_LIMITED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("place", ["", " TX"])
+async def test_a_plain_resend_leaves_the_window_of_an_all_sweep_standing(monkeypatch, place):
+    from meshcore_weather.protocol import broadcaster as mod
+    clock = [time.time()]
+    monkeypatch.setattr(mod.time, "time", lambda: clock[0])
+    r, sent = _responder(monkeypatch, [_warning("TO", "W", ["TXC453"])])
+
+    async def swept(ask, who, again=False):
+        n = len(_sweep_of(sent))
+        await r.handle_request(ask + place, who, again=again)
+        return len(_sweep_of(sent)) > n
+
+    assert await swept(">wmap", "a")
+    assert await swept(">wmap all", "b")
+    clock[0] += 240
+    assert await swept(">wmap", "a", again=True)
+    assert not await swept(">wmap all", "c")            # b's sweep still covers it
+    clock[0] += 61
+    assert not await swept(">wmap", "d")                # the resend started its own five minutes
+    assert await swept(">wmap all", "e")                # b's are over
+
+
+@pytest.mark.asyncio
 async def test_the_window_starts_when_the_sweep_went_out_not_when_asked(monkeypatch):
     """A sweep the radio refused must not lock out the next ten minutes."""
     r, sent = _responder(monkeypatch, [_warning("TO", "W", ["TXC453"])])

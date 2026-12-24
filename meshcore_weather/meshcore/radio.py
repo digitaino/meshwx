@@ -29,6 +29,7 @@ from meshcore_weather.meshcore.delivery import (
     delivery_tracker,
     dm_outbox,
     echo_visible,
+    max_reported_raw,
     packet_hash,
 )
 from meshcore_weather.mqtt import MqttPublisher
@@ -792,6 +793,13 @@ class MeshcoreRadio:
         goes nowhere and must not be counted as sent."""
         return self._mc is not None and not self._lost
 
+    def _can_echo(self, payload: bytes | None) -> bool:
+        """Can this node report a repeater's copy of a packet with this
+        payload? (None: bytes unknown, so nothing says it cannot.)"""
+        return payload is None or echo_visible(
+            len(payload), self.path_hash_size(), scoped=delivery_tracker.scoped,
+            max_raw=max_reported_raw(self.device.get("ver")))
+
     async def send_channel_message(self, channel: int, text: str, ev: dict | None = None) -> bool:
         """Send a message on our dedicated channel (never on ch 0) and watch
         for a repeater's echo; without one it goes out once more, byte for
@@ -847,7 +855,7 @@ class MeshcoreRadio:
 
         delivery_tracker.track(Outbound(kind="channel_text", hash=h, resend=resend, ev=ev,
                                         window_s=settings.echo_window_s,
-                                        echo_visible=payload is None or echo_visible(len(payload), self.path_hash_size())))
+                                        echo_visible=self._can_echo(payload)))
         return True
 
     async def send_channel_data(self, data: bytes, data_type: int = 0xFF10,
@@ -882,7 +890,7 @@ class MeshcoreRadio:
         secret = await self._channel_secret(idx)
         payload = build_channel_data_payload(secret, data_type, data) if secret else None
         h = packet_hash(PAYLOAD_GRP_DATA, payload) if payload else None
-        visible = payload is None or echo_visible(len(payload), self.path_hash_size())
+        visible = self._can_echo(payload)
         if not visible:
             logger.warning("A %d-byte datagram is too long for the node to report a repeater's copy: "
                            "no echo can confirm it", len(data))

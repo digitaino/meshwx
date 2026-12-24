@@ -276,10 +276,10 @@ class Settings(BaseSettings):
     # A DM reply leaves no earlier than this after its request arrived, so
     # the node's own ACK of the request clears the first repeater first.
     dm_reply_delay_s: float = 2.0
-    # An answer to a request that came through repeaters waits this long, plus
-    # up to half as much again at random, so it does not go out while the
-    # repeaters are still passing the request on (main.reply_not_before).
-    # A request heard direct is answered at once. 0 = never wait.
+    # An answer on the channel waits this long after its request, plus up to
+    # half as much again at random, so it does not go out while the repeaters
+    # are still passing the request on (main.reply_not_before). A request
+    # heard direct waits too: they repeat that one as well. 0 = never wait.
     relayed_reply_delay_s: float = 1.0
     # Radio hardware swaps. The bot keeps a profile of its node (identity key,
     # name, position, LoRa parameters, TX power, contacts) in

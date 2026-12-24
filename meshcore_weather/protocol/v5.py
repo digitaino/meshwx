@@ -174,7 +174,8 @@ MAX_DATA = 165
 #: Largest ``data`` payload a bot sends, in bytes; every encoder here refuses
 #: more.  A bot confirms delivery by hearing a repeater pass its packet on, and
 #: the companion firmware pushes a heard packet to the bot only when the raw
-#: packet plus 3 bytes fits its 172-byte frame (MAX_FRAME_SIZE, MyMesh.cpp).
+#: packet plus 3 bytes fits its frame (MAX_FRAME_SIZE, MyMesh.cpp): 176 bytes
+#: since firmware v1.16.0, 172 before it.
 #: With the 3-byte data type and length in front, 157 bytes encrypt to 160 and
 #: a repeater's copy is 167 raw bytes, reported; 158 to 165 encrypt to 176 and
 #: the copy is 183, never reported.

@@ -24,10 +24,11 @@ observed. Every outcome is written back to the traffic event so the feed
 and the counters can show it.
 
 What the node cannot report: the stock companion firmware pushes a heard
-packet to the bot only when it fits its 172-byte serial frame with three
-bytes to spare (examples/companion_radio/MyMesh.cpp, `len + 3 <=
-MAX_FRAME_SIZE`). A repeater's copy of anything longer never arrives, so
-such a packet can never be confirmed by an echo; see `echo_visible`.
+packet to the bot only when it fits its serial frame with three bytes to
+spare (examples/companion_radio/MyMesh.cpp, `len + 3 <= MAX_FRAME_SIZE`).
+The frame is 176 bytes since firmware v1.16.0 and 172 before it. A
+repeater's copy of anything longer never arrives, so such a packet can
+never be confirmed by an echo; see `echo_visible`.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ import hmac
 import json
 import logging
 import random
+import re
 import statistics
 import time
 from collections import deque
@@ -55,9 +57,13 @@ logger = logging.getLogger(__name__)
 PAYLOAD_GRP_TXT = 5
 PAYLOAD_GRP_DATA = 6
 ROUTE_TRANSPORT = (0, 3)             # header route types that carry 4 transport bytes
-#: The longest raw packet the companion node reports (its 172-byte frame
-#: less the 3-byte RX log header).
+#: The longest raw packet the companion node reports: its serial frame less
+#: the 3-byte RX log header. The frame is 172 bytes before firmware v1.16.0,
+#: which is what a node of unknown firmware is taken to have, and 176 from it.
 MAX_REPORTED_RAW = 169
+MAX_REPORTED_RAW_V1_16 = 173
+#: What a region scope adds to every copy of a packet.
+SCOPE_BYTES = 4
 
 
 # -- Packet bytes ----------------------------------------------------------------------
@@ -68,12 +74,22 @@ def packet_hash(payload_type: int, payload: bytes) -> str:
     return hashlib.sha256(bytes([payload_type]) + payload).digest()[:8].hex()
 
 
-def echo_visible(payload_len: int, hash_size: int | None = None) -> bool:
+def max_reported_raw(firmware: str | None) -> int:
+    """The longest raw packet a node reports, by the version string it gives
+    ("v1.17.1-abc1234"). One that does not read as a version: the older limit."""
+    m = re.match(r"v?(\d+)\.(\d+)", (firmware or "").strip())
+    return MAX_REPORTED_RAW_V1_16 if m and (int(m[1]), int(m[2])) >= (1, 16) else MAX_REPORTED_RAW
+
+
+def echo_visible(payload_len: int, hash_size: int | None = None, scoped: bool = False,
+                 max_raw: int = MAX_REPORTED_RAW) -> bool:
     """Can the node report the first repeater's copy of a packet with this
     payload? That copy is header, path byte, one repeater hash and the
-    payload. A GRP_DATA datagram of up to 157 data bytes (a 163-byte
-    payload) is; one of 158 to 165 (179) never is."""
-    return 2 + (hash_size or 2) + payload_len <= MAX_REPORTED_RAW
+    payload, and four bytes more when the node sends under a region scope. A
+    GRP_DATA datagram of up to 157 data bytes (a 163-byte payload) comes back
+    as 167 raw bytes, 171 scoped; the scoped one is reported only by firmware
+    v1.16.0 and later. One of 158 to 165 (179) comes back as 183: never."""
+    return 2 + (SCOPE_BYTES if scoped else 0) + (hash_size or 2) + payload_len <= max_raw
 
 
 def channel_hash_byte(secret: bytes) -> int:
@@ -170,6 +186,7 @@ class Outbound:
     echo_visible: bool = True                    # False: the node cannot report a repeater's copy
     carried: str | None = None                   # "scope": no echo, but CoreScope saw a repeat
     late: bool = False                           # the echo came after the outcome was written
+    superseded: bool = False                     # a new answer took its place before its resend went out
     finished: bool = False
     part: int | None = None                      # its place among the packets of one traffic event
     row: list | None = field(default=None, repr=False)
@@ -185,6 +202,8 @@ class Outbound:
 
 
 OUTCOMES_KEEP_S = 86400
+#: Why a packet's echo resend stayed home when its request was answered again.
+SUPERSEDED = "the request came again and was answered afresh"
 #: How long after a send to ask CoreScope who heard it. Observers report
 #: over several seconds, so an answer taken during the echo wait is far too
 #: early to put on the record.
@@ -300,6 +319,9 @@ class DeliveryTracker:
         self.last_rx_at = 0.0
         self.rx_frames = 0
         self.rx_repeats = 0
+        # Does the node send under a region scope? The bot sets none, but the
+        # node can hold a default; the route type of our own echoes tells.
+        self.scoped = False
         # The outcome rows outlive a restart (the 24 h window would otherwise
         # start empty after every deploy); the singleton persists, tests don't.
         self._persist_path = persist_path
@@ -347,6 +369,8 @@ class DeliveryTracker:
         self.rx_repeats += 1
         self.last_repeat_heard_at = now
         ob = self._by_hash.get(packet_hash(pkt["ptype"], pkt["payload"]))
+        if ob is not None:
+            self.scoped = pkt["route"] in ROUTE_TRANSPORT
         if ob is not None and ob.echoed_at is None:
             ob.echoed_at, ob.via, ob.via_size, ob.echo_snr = now, pkt["path"], pkt["hash_size"], snr
             if ob.finished:
@@ -363,10 +387,32 @@ class DeliveryTracker:
             ob.last_tx_at = time.time()
 
     def heard(self, hash_hex: str | None) -> bool:
-        """Has a repeater's copy of this packet come back? A resend waiting
-        for its turn on the air asks, and stays home if so."""
+        """Has a repeater's copy of this packet come back, or a new answer
+        taken its place (`supersede`)? A resend waiting for its turn on the
+        air asks, and stays home if so."""
         ob = self._by_hash.get(hash_hex) if hash_hex else None
-        return ob is not None and ob.heard
+        return ob is not None and (ob.heard or ob.superseded)
+
+    def resent_at(self, ev: dict | None) -> float | None:
+        """When the answer recorded as traffic event `ev` had gone out a
+        second time in full; None while any packet of it went out once."""
+        obs = [ob for ob in self._by_hash.values() if ev is not None and ob.ev is ev]
+        return max(ob.last_tx_at for ob in obs) if obs and all(ob.attempts > 1 for ob in obs) else None
+
+    def supersede(self, ev: dict | None) -> int:
+        """The answer recorded as traffic event `ev` is being built and sent
+        afresh: drop the echo resends of its packets that have not gone out
+        yet, so nobody hears it three times. Returns how many were dropped."""
+        if ev is None:
+            return 0
+        n = 0
+        for ob in list(self._by_hash.values()):
+            if (ob.ev is ev and not (ob.finished or ob.heard or ob.superseded)
+                    and ob.attempts <= settings.retransmit_max):
+                ob.superseded = True
+                ob.done.set()
+                n += 1
+        return n
 
     def on_ack(self, code: str) -> None:
         ob = self._by_ack.get(code)
@@ -489,7 +535,7 @@ class DeliveryTracker:
         repeated us, and acting on it costs a whole retransmission."""
         deadline = time.monotonic() + ob.window_s
         lag_at_start = loop_lag.total
-        while not ob.heard:
+        while not (ob.heard or ob.superseded):
             given = min(loop_lag.total - lag_at_start, ob.window_s)
             ob.lag_given_s = given
             remaining = deadline + given - time.monotonic()
@@ -505,6 +551,9 @@ class DeliveryTracker:
             while True:
                 await self._wait_for_echo(ob)
                 if ob.heard:
+                    break
+                if ob.superseded:
+                    ob.skipped = SUPERSEDED
                     break
                 if ob.attempts > settings.retransmit_max:
                     break
@@ -536,6 +585,9 @@ class DeliveryTracker:
                 await asyncio.sleep(random.uniform(0.5, 2.0))
                 if ob.heard:
                     break
+                if ob.superseded:
+                    ob.skipped = SUPERSEDED
+                    break
                 ob.done.clear()
                 tx_before = ob.last_tx_at
                 try:
@@ -543,7 +595,8 @@ class DeliveryTracker:
                 except Exception as e:
                     logger.warning("Retransmit failed: %s", e)
                     res = False
-                if res is None:                  # heard while it waited for its turn on the air
+                if res is None:                  # heard, or superseded, while it waited for its turn on the air
+                    ob.skipped = SUPERSEDED if ob.superseded and not ob.heard else None
                     break
                 if res is False:                 # nothing went out: neither a resend nor the budget's
                     ob.skipped = "radio unavailable"
@@ -552,6 +605,11 @@ class DeliveryTracker:
                 if ob.last_tx_at == tx_before and ob.echoed_at is None:
                     ob.last_tx_at = time.time()  # a sender that does not report its transmission
                 ob.attempts += 1
+                if ob.superseded and ob.attempts > settings.retransmit_max and not ob.heard:
+                    # Too late: the last resend was already on its way to the
+                    # radio. It is waited for like any other.
+                    ob.superseded = False
+                    ob.done.clear()
                 if isinstance(res, str):
                     if ob.ack:
                         self._by_ack.pop(ob.ack, None)
@@ -1144,6 +1202,9 @@ class DmRequest:
     state: str = "building"     # building | limited | not_ready | done | replied | app | app_unanswered
     reply: DmReply | None = field(default=None, repr=False)
     app_done_at: float | None = None
+    answer_ev: dict | None = field(default=None, repr=False)   # traffic event of the last app answer
+    resent: bool = False                               # the copy being answered repeats the timestamp
+    window_skipped: bool = False                       # a copy has passed the radar window and sweep cooldown
     ev: dict | None = field(default=None, repr=False)
 
 

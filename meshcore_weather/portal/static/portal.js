@@ -1701,8 +1701,8 @@ var Portal = {
         { k: "MCW_RETRANSMIT_MAX", label: "Resend if not heard, at most", type: "select", opts: [["0", "0 (measure only)"], ["1", "1"], ["2", "2"]] },
         { k: "MCW_ECHO_WINDOW_S", label: "Echo window (s)", type: "number", min: 1, max: 60, step: 0.5 },
         { k: "MCW_RETRANSMIT_PER_HOUR", label: "Resends per hour, at most", type: "number", min: 0, max: 500 },
-        { k: "MCW_RELAYED_REPLY_DELAY_S", label: "Wait before answering a relayed request (s)", type: "number", min: 0, max: 10, step: 0.1,
-          hint: "A request that came through repeaters is answered after this wait plus up to half as much again at random, so the answer does not go out while the repeaters are still passing the request on. 0 answers at once." },
+        { k: "MCW_RELAYED_REPLY_DELAY_S", label: "Wait before answering a request (s)", type: "number", min: 0, max: 10, step: 0.1,
+          hint: "A request is answered on the channel after this wait plus up to half as much again at random, so the answer does not go out while the repeaters are still passing the request on. 0 answers at once." },
       ] },
       { id: "limits", title: "Limits", why: "Every answer floods the mesh, so a higher limit spends other people's airtime. Where each limit stands right now is under Mesh › Limits and cooldowns.", fields: [
         { group: "App answers" },

@@ -180,11 +180,13 @@ maximum in this document is what fits in 157. `protocol.json` has both: `v5.max_
 `v5.max_send` is 157.
 
 Why 157: a bot confirms a packet got out by hearing a repeater pass it on (section 2.4), and the
-companion firmware reports a heard packet only when the raw packet plus 3 bytes fits its 172-byte
-frame. The cipher text is `data` plus its 3 bytes of type and length, padded to a multiple of 16,
-and a repeater's copy adds a header byte, a path-length byte and one path hash (2 bytes on this
-mesh). 157 bytes of `data` encrypt to 160 and come back as 167 raw bytes, which is reported; 158
-to 165 encrypt to 176 and come back as 183, which is not.
+companion firmware reports a heard packet only when the raw packet plus 3 bytes fits its serial
+frame: 176 bytes since firmware v1.16.0, 172 before it. The cipher text is `data` plus its 3 bytes
+of type and length, padded to a multiple of 16, and a repeater's copy adds a header byte, a
+path-length byte and one path hash (2 bytes on this mesh). 157 bytes of `data` encrypt to 160 and
+come back as 167 raw bytes, which is reported; 158 to 165 encrypt to 176 and come back as 183, which
+neither frame holds. A region scope adds 4 bytes: 157 bytes of `data` then come back as 171, which
+only v1.16.0 and later reports.
 
 The exception is a full Digest, 25 entries in 160 bytes (section 5). Its sender cannot hear its
 echo.
@@ -270,8 +272,9 @@ no dish. Section 18.7 says how to use the source on screen.
 - **A resend is the same bytes.** A bot listens for a repeater's echo of every packet and, when it
   hears none within about 8 seconds (plus up to 2 seconds of jitter), sends the packet once more,
   byte for byte identical, with the same `seq`. It skips the resend when its hourly resend budget
-  is spent, when it has heard nothing repeated on the mesh for 10 minutes, and for a packet too long
-  for its echo to be reported (a full Digest, section 2.1). MeshCore nodes drop a packet whose hash
+  is spent, when it has heard nothing repeated on the mesh for 10 minutes, when the request
+  came again and was answered afresh (section 11), and for a packet too long for its echo to be
+  reported (a full Digest, section 2.1). MeshCore nodes drop a packet whose hash
   they have seen, so a client's radio normally never delivers the copy; if it does, `(bot, seq)` and
   the content are the same and the client drops it.
 - **A new message always has a new `seq`.** A gap in one bot's numbers means a missed message
@@ -806,14 +809,24 @@ Body:
 01 1D 04 90 01 02 03 04 05 06 60 0B AC 6A 3E 64
 ```
 
+**When the answer comes.** A bot waits 1 to 1.5 seconds before it answers a request, so the answer
+does not go out while the repeaters are still passing the request on.
+
 **Copies.** A bot treats the same `sender` + `ts` + `text` as one request for 30 minutes, and the
 same `sender` + `text` within 2 minutes of the first copy as one request whatever the `ts` (case
 and runs of spaces in `text` do not count). A copy of a request that was answered is answered
-again only when that answer finished going out at least 12 seconds earlier, and then it is built
-afresh and meets every limit again: a copy of `>wmap` inside the sweep cooldown is refused. A
-quicker copy gets nothing, so a resend never doubles the airtime of an answer. A copy of a request
-that got no answer (a limit, the bot starting up) is answered at once. The same rule covers a `>`
-request sent by DM; a `>` line sent as channel text has no copy rule.
+again only when that answer finished going out at least 7 seconds earlier (12 seconds for a copy
+that comes by DM, because chat apps repeat a DM by themselves every 5 to 6 seconds), and then it is
+built afresh. A quicker copy gets nothing, and neither does one that arrives within 1.5 seconds
+after the bot's own resend (section 2.4) of the whole answer, because the two crossed. When a bot
+answers a copy, it drops any resend of its own still pending for the earlier answer, unless the copy
+is refused for a limit (reason 4): the pending resend then still goes out. A copy of a request that
+got no answer (a limit, the bot starting up) is answered at once.
+
+A copy with the same `ts` says the phone heard no answer, so the first one the bot answers passes
+the radar window (section 13.4) and the sweep cooldown (section 12.4); every other limit applies to
+it. A copy with a new `ts`, and any later copy, meets those two limits as well. All of this covers a
+`>` request sent by DM; a `>` line sent as channel text has no copy rule.
 
 **Resend with a new `seq`.** MeshCore repeaters drop a packet whose hash they have already seen, so
 a byte-identical resend never leaves the first hop. A resend keeps `sender`, `ts` and `text` and
@@ -927,6 +940,9 @@ names and of nothing else.
 - A national sweep needs 8 packets left in the hour's budget (section 14.4) before the bot starts
   one, because half a national sweep is a wrong map. A scoped sweep is built first and needs its
   own packet count, usually one or two. Short of that: reason 4.
+- A resend of a sweep request (a copy with the same `ts`, section 11) passes the 5-minute limit once,
+  because that phone heard no answer. It does not pass the budget, and the sweep it brings starts the
+  5 minutes again at its own level. A plain one does not shorten the 5 minutes of an `all` sweep.
 
 ## 13. Radar (type 11)
 
@@ -1054,9 +1070,13 @@ or reason 3 where the Alaska picture reaches far enough to be cut.
 - A bot answers from a picture at most **60 minutes** old by `taken`. With nothing newer: Not
   available `x`, reason 0. An old radar picture is worse than none, because it looks like an answer.
 - The same tile cut from the same picture is the same bytes, and everyone in range already has
-  them. Asked for again within **5 minutes**, it is answered Not available `x`, reason 4. The window
-  is keyed on `(south, west, zoom, taken)`, so a newer picture is never held back by an older one,
-  and a wider tile is a different tile.
+  them. Asked for again within **5 minutes**, it is answered Not available `x`, reason 4, with the
+  two exceptions below. The window is keyed on `(south, west, zoom, taken)`, so a newer picture is
+  never held back by an older one, and a wider tile is a different tile.
+- Two requests say that the phone may lack the picture, and the window does not hold them back: a
+  resend (a copy with the same `ts`, section 11), once per request, and a loop request that lists
+  the pictures it holds (section 13.5). A person who asks again sends a new request, and gets reason 4.
+  A tile sent either way starts its 5 minutes again.
 - Otherwise the hourly budget and the per-sender rule apply (section 14.4). A `>radar` request
   over the budget gets no reply, because reason 4 under `x` already means "the same picture went
   out minutes ago".
@@ -1075,8 +1095,11 @@ packet, and its `taken` says which picture it is. The bot:
    gap; it is never filled from another product, because a loop that switches between a regional
    and the national picture changes its detail in front of the person watching.
 3. Leaves out every picture whose `taken`, as a UTC hour and minute, matches one of the `HHMM`
-   groups after `loop` (the client holds it), and every tile of a picture that went out in the last 5 minutes
-   (everyone listening holds it).
+   groups after `loop` (the client holds it). When the request lists no `HHMM` and is not a resend
+   (section 13.4), it also leaves out every tile of a picture that went out in the last 5 minutes
+   (everyone listening holds it). A request that lists what it holds gets every picture of the loop
+   it did not list, however recently it went out: the bot cannot tell a lost picture from one the
+   list had no room for.
 4. Sends the rest **oldest first**, one packet each. Each counts against the hourly budget and
    starts its own 5-minute window.
 5. With nothing left to send, answers reason 4 when something was left out under step 3, and
@@ -1210,8 +1233,8 @@ These are the defaults; a bot's operator can change them.
   one reply per sender every 5 seconds, at most 40 per sender per hour and 400 an hour in total,
   counted together with text commands. A Request datagram and a `>` line on the channel meet only
   the two limits above.
-- **Copies** of a request, by datagram or by DM, follow the rule in section 11: answered again only
-  when the last answer finished going out at least 12 seconds earlier.
+- **Copies** of a request follow the rule in section 11: answered again only when the last answer
+  finished going out at least 7 seconds earlier, or 12 for a copy by DM.
 
 A bot builds every answer from what it holds at the moment it replies; only `>part` (14.5)
 repeats bytes already sent, and even a copy of a request is answered afresh (section 11). So a Digest you receive is current

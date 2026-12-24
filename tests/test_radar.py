@@ -14,12 +14,14 @@ from __future__ import annotations
 import json
 import os
 from collections import Counter
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
+from meshcore_weather.config import settings
 from meshcore_weather.protocol import v5
 from meshcore_weather.protocol import v5_builders as b
 from meshcore_weather.radar import RadarSource, cut_tile, describe, load_frames, read_picture
@@ -643,6 +645,63 @@ async def test_a_loop_leaves_out_what_the_app_holds(monkeypatch):
     sent.clear()
     await responder.handle_request(">radar 37.000,-97.000 loop 0108 0058 0022", "bb")
     assert v5.decode(sent[0])["reason"] == v5.REASON_RATE_LIMITED       # nothing it lacks
+
+
+async def test_a_resend_gets_the_tile_the_phone_lost(monkeypatch):
+    responder, sent = _responder(monkeypatch)
+    await responder.handle_request(">radar 32.780,-96.800", "aa")
+    responder._last_by_sender.clear()
+    await responder.handle_request(">radar 32.780,-96.800", "aa", again=True)
+    assert v5.decode(sent[1])["name"] == "radar" and sent[1][1:] == sent[0][1:]
+    responder._last_by_sender.clear()
+    await responder.handle_request(">radar 32.780,-96.800", "aa")      # tapped again: a new request
+    assert v5.decode(sent[2])["reason"] == v5.REASON_RATE_LIMITED
+
+
+async def test_a_resend_does_not_pass_the_hourly_budget(monkeypatch):
+    responder, sent = _responder(monkeypatch)
+    responder._sent.extend([time.time()] * settings.app_packets_per_hour)
+    assert await responder.handle_request(">radar 32.780,-96.800", "aa", again=True) == "hourly budget spent"
+    assert sent == []
+
+
+async def test_only_a_fresh_answer_drops_the_last_ones_resends(monkeypatch):
+    from meshcore_weather.protocol import broadcaster as mod
+    responder, sent = _responder(monkeypatch)
+    dropped = []
+    monkeypatch.setattr(mod.delivery_tracker, "supersede", lambda ev: dropped.append(ev) or 0)
+    first = {"id": 1}
+    await responder.handle_request(">radar 32.780,-96.800", "aa")
+    await responder.handle_request(">radar 32.780,-96.800", "bb", earlier=first)     # refused, reason 4
+    assert first not in dropped
+    await responder.handle_request(">radar 32.780,-96.800", "cc", again=True, earlier=first)
+    assert dropped[-1] is first
+
+
+async def test_a_loop_that_lists_pictures_gets_every_other_one(monkeypatch):
+    """A tile that went out minutes ago, scheduled or as an answer, is sent
+    to a phone whose list shows it did not arrive."""
+    responder, sent = _responder(monkeypatch, root=LOOP_ROOT, now=LOOP_NOW)
+    await responder.handle_request(">radar 37.000,-97.000 loop", "aa")
+    sent.clear()
+    await responder.handle_request(">radar 37.000,-97.000 loop 0058", "bb")
+    assert [v5.decode(x)["taken_min"] % 1440 for x in sent] == [22, 68]
+    sent.clear()
+    await responder.handle_request(">radar 37.000,-97.000 loop", "cc")   # no list: the window holds
+    assert v5.decode(sent[0])["reason"] == v5.REASON_RATE_LIMITED
+    sent.clear()
+    await responder.handle_request(">radar 37.000,-97.000 loop", "dd", again=True)
+    assert [v5.decode(x)["taken_min"] % 1440 for x in sent] == [22, 58, 68]
+
+
+async def test_a_loop_whose_list_was_cut_short_still_gets_an_older_lost_picture(monkeypatch):
+    """A 40-byte request with a coordinate has room for the newest times only,
+    so an older lost picture cannot be told from a held one: it is sent."""
+    responder, sent = _responder(monkeypatch, root=LOOP_ROOT, now=LOOP_NOW)
+    await responder.handle_request(">radar 37.000,-97.000 loop", "aa")
+    sent.clear()
+    await responder.handle_request(">radar 37.000,-97.000 loop 0108 0058", "aa2")
+    assert [v5.decode(x)["taken_min"] % 1440 for x in sent] == [22]
 
 
 async def test_a_loop_with_no_picture_says_so(monkeypatch):

@@ -18,6 +18,7 @@ from typing import Awaitable, Callable
 
 from meshcore_weather.config import settings
 from meshcore_weather.geodata import resolver
+from meshcore_weather.meshcore.delivery import delivery_tracker
 from meshcore_weather.meshcore.radio import MeshcoreRadio
 from meshcore_weather.parser.weather import WeatherStore
 from meshcore_weather.protocol import v5
@@ -49,6 +50,9 @@ SWEEP_COOLDOWN_S = 300.0            # settings.sweep_window_s; one sweep per sta
 # same bytes, and everyone in range already got them: inside this window the
 # answer is the 6-byte Not available instead. It is keyed on the picture's own
 # time as well as the tile, so a newer picture is never held back by an older.
+# A phone that shows it lacks the picture is not everyone: its app's resend of a
+# request passes the window once, as it does the sweep's, and a loop request that
+# lists what it holds gets the rest whenever it went out.
 RADAR_COOLDOWN_S = 300.0            # settings.radar_window_s
 
 # `>part` (spec 12/8.1, revision 10): the packets of the last few multi-packet
@@ -179,14 +183,14 @@ class AppResponder:
         # counting below it.
         self._sent: deque[float] = deque()
         self._busy_told: dict[str, float] = {}
-        # When the last national Area sweep actually went on air, and whether
-        # it carried advisories. Not when one was asked for: a sweep that was
+        # When the last national Area sweep actually went on air, and when the
+        # last one that carried advisories did. Not when one was asked for: a sweep that was
         # built and never sent must not lock the next five minutes out (7C).
         self._last_sweep = 0.0
-        self._last_sweep_advisories = False
-        # state code -> (when a sweep last covered it, with advisories or not).
+        self._last_sweep_advisories = 0.0
+        # state code -> (when a sweep last covered it, when one with advisories did).
         # A national sweep covers every state; a scoped one covers its own.
-        self._last_sweep_state: dict[str, tuple[float, bool]] = {}
+        self._last_sweep_state: dict[str, tuple[float, float]] = {}
         # (south, west, zoom, taken_min) -> when that radar tile last went on
         # air, as an answer or as the scheduled radar broadcast: one dict, the
         # scheduler's.
@@ -219,10 +223,14 @@ class AppResponder:
         return text.strip().startswith(">")
 
     async def handle_request(self, text: str, sender_key: str, ev: dict | None = None,
-                             not_before: float = 0.0) -> str:
+                             not_before: float = 0.0, again: bool = False,
+                             earlier: dict | None = None) -> str:
         """Answer one `>` request. Returns a short outcome for the log.
         Nothing goes out before `not_before` (time.monotonic; see
-        main.reply_not_before)."""
+        main.reply_not_before). `again`: this is the app's resend of a request
+        it heard no answer to, so the radar window and the sweep cooldown do
+        not hold it back. `earlier`: the traffic event of the last answer to
+        this same request, whose echo resends this one replaces."""
         now = time.time()
         if now - self._last_by_sender.get(sender_key, 0.0) < settings.app_sender_gap_s:
             return "rate limited"
@@ -269,14 +277,20 @@ class AppResponder:
                 # Decoding a GIF is a few hundred milliseconds on a Pi, which is
                 # too long to keep the radio's loop waiting.
                 msgs = await asyncio.get_running_loop().run_in_executor(
-                    None, self._radar_answer, arg, seq, bot)
+                    None, self._radar_answer, arg, seq, bot, again)
             else:
-                msgs = self._answer(cmd, arg, seq, bot)
+                msgs = self._answer(cmd, arg, seq, bot, again)
         except Exception:
             logger.exception("App request %r failed", text)
             msgs = [b.not_available(seq.next(), bot, cmd, v5.REASON_BOT_ERROR)]
         if not msgs:
             msgs = [b.not_available(seq.next(), bot, cmd, v5.REASON_NO_DATA)]
+        # A refusal for a limit replaces nothing: the answer it stands on may
+        # still need its resend.
+        if msgs[0][3] >> 4 != v5.TYPE_NOT_AVAILABLE or v5.decode(msgs[0])["reason"] != v5.REASON_RATE_LIMITED:
+            dropped = delivery_tracker.supersede(earlier)
+            if dropped:
+                logger.info("Answering %r again: %d pending echo resend(s) of the last answer dropped", text, dropped)
         n, nbytes = await self._scheduler.transmit(msgs, f"app request {text.strip()[:24]!r}", ev=ev,
                                                    not_before=not_before)
         self._sent.extend([now] * n)
@@ -369,9 +383,14 @@ class AppResponder:
     def clear_radar_cooldowns(self) -> None:
         self._last_radar.clear()
 
-    def _radar_answer(self, arg: str, seq: b.SeqCounter, bot: int) -> list[bytes]:
+    def _radar_answer(self, arg: str, seq: b.SeqCounter, bot: int, again: bool = False) -> list[bytes]:
         """`>radar [place] [z<n>] [loop [HHMM ...]]`: one tile of the newest
-        radar picture, or the last hour of it (spec 13, 13.5)."""
+        radar picture, or the last hour of it (spec 13, 13.5). The five-minute
+        window holds unless the request says the phone may lack the picture:
+        the app's resend (`again`), or a loop that lists the ones it holds.
+        A list has room for two times beside a coordinate, so an older picture
+        left off it may be held or lost; it is sent, because a lost one could
+        not be had otherwise."""
         from meshcore_weather.radar import service as radar_service
         radar = radar_service.shared()
         if not radar.available:
@@ -402,13 +421,14 @@ class AppResponder:
         if not frames:
             return [b.not_available(seq.next(), bot, "radar", v5.REASON_NO_DATA)]
         msgs, skipped = [], False
+        windowed = not again and not held
         for tile, picture, frame in frames:
             taken_min = int(picture.taken.timestamp() // 60)
             key = (tile.south, tile.west, tile.zoom, taken_min)
             if held is not None and taken_min % 1440 in held:
                 skipped = True
                 continue
-            if time.time() - self._last_radar.get(key, 0.0) < settings.radar_window_s:
+            if windowed and time.time() - self._last_radar.get(key, 0.0) < settings.radar_window_s:
                 logger.info("Radar tile %s asked for again inside the %.0fs window; left out",
                             key, settings.radar_window_s)
                 skipped = True
@@ -432,19 +452,26 @@ class AppResponder:
 
         The states come from the packet itself rather than from the request:
         the bytes on the air are what other phones heard, which is what the
-        cooldown is really about.
+        cooldown is really about. A plain sweep, which a resend can bring
+        inside the window of an `all` one, leaves the `all` time standing.
         """
         b.tables.load()
         at, advisories = time.time(), bool(sweep.get("advisories"))
+
+        def advisories_at(last: float, last_advisories: float) -> float:
+            if advisories:
+                return at
+            return last_advisories if at - last < settings.sweep_window_s else 0.0
+
         if sweep.get("scoped"):
             codes = [b.tables.states[i] for i in sweep.get("scope") or []
                      if i < len(b.tables.states)]
         else:
             codes = list(b.tables.states)
+            self._last_sweep_advisories = advisories_at(self._last_sweep, self._last_sweep_advisories)
             self._last_sweep = at
-            self._last_sweep_advisories = advisories
         for code in codes:
-            self._last_sweep_state[code] = (at, advisories)
+            self._last_sweep_state[code] = (at, advisories_at(*self._last_sweep_state.get(code, (0.0, 0.0))))
 
     def _sweep_is_cooling(self, states: list[str], advisories: bool, now: float) -> bool:
         """Was this ground covered in the last five minutes, at this level or
@@ -452,14 +479,15 @@ class AppResponder:
         national sweep answers it: two scoped sweeps do not add up to one."""
         if not states:
             return (now - self._last_sweep < settings.sweep_window_s
-                    and (self._last_sweep_advisories or not advisories))
+                    and (not advisories or now - self._last_sweep_advisories < settings.sweep_window_s))
         for code in states:
-            at, had_advisories = self._last_sweep_state.get(code, (0.0, False))
-            if now - at >= settings.sweep_window_s or (advisories and not had_advisories):
+            at, advisories_at = self._last_sweep_state.get(code, (0.0, 0.0))
+            if (now - at >= settings.sweep_window_s
+                    or (advisories and now - advisories_at >= settings.sweep_window_s)):
                 return False        # this one has not been covered: build it
         return True
 
-    def _answer(self, cmd: str, arg: str, seq: b.SeqCounter, bot: int) -> list[bytes]:
+    def _answer(self, cmd: str, arg: str, seq: b.SeqCounter, bot: int, again: bool = False) -> list[bytes]:
         ctx = self._scheduler.context()
         # Every message aggregated from many products states the store-wide
         # source; the ones built from a single product take that product's
@@ -510,7 +538,8 @@ class AppResponder:
         # senders, and only started when the whole sweep still fits in the
         # hour's budget. A request inside either limit is answered with the
         # 6-byte Not available rather than silence, because this is the one
-        # request an app is told to wait on. Coverage does not filter it: the
+        # request an app is told to wait on. The app's own resend (`again`)
+        # passes the cooldown, not the budget. Coverage does not filter it: the
         # point is ground the bot does not itself cover.
         if cmd == "wmap":
             parsed = b.parse_sweep_request(arg)
@@ -518,7 +547,7 @@ class AppResponder:
                 logger.info("Could not read the states in `>wmap %s`", arg.strip())
                 return [b.not_available(seq.next(), bot, cmd, v5.REASON_UNKNOWN_LOCATION)]
             advisories, states = parsed
-            if self._sweep_is_cooling(states, advisories, time.time()):
+            if not again and self._sweep_is_cooling(states, advisories, time.time()):
                 logger.info("Area sweep of %s asked for inside the %.0fs window; rate limited",
                             " ".join(states) or "the country", settings.sweep_window_s)
                 return [b.not_available(seq.next(), bot, cmd, v5.REASON_RATE_LIMITED)]

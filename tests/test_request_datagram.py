@@ -54,10 +54,14 @@ class Responder:
 
     def __init__(self, outcome="1 packet(s), 20 B"):
         self.calls: list[tuple[str, str]] = []
+        self.again: list[bool] = []             # was each one a resend that passes the windows?
+        self.rows: list[tuple] = []             # (its own feed row, the row of the answer before it)
         self.outcome = outcome
 
-    async def handle_request(self, text, sender_key, ev=None, not_before=0.0):
+    async def handle_request(self, text, sender_key, ev=None, not_before=0.0, again=False, earlier=None):
         self.calls.append((text, sender_key))
+        self.again.append(again)
+        self.rows.append((ev, earlier))
         return self.outcome(text) if callable(self.outcome) else self.outcome
 
 
@@ -238,18 +242,100 @@ def test_the_sender_name_is_the_contact_we_know_or_the_key(bot):
 # -- Copies (spec 11 "Copies", 13) --------------------------------------------
 
 
-def test_a_resend_with_the_same_timestamp_waits_out_the_twelve_seconds(bot):
+def test_a_resend_with_the_same_timestamp_waits_out_the_seven_seconds(bot):
     asyncio.run(ask(bot, ">d"))
-    bot._clock.t += 6                                   # the app's 10 s retry, early
+    bot._clock.t += 6
     asyncio.run(ask(bot, ">d"))
     assert len(bot._broadcaster.calls) == 1
     reason = traffic_log.recent(20, kinds=("dm_copy",))[-1]["reason"]
     assert "same timestamp" in reason and "6 s ago" in reason
 
-    bot._clock.t += 7                                   # 13 s after the answer went out
+    bot._clock.t += 2                                   # the app's 10 s retry: 8 s after the answer
     asyncio.run(ask(bot, ">d"))
     assert len(bot._broadcaster.calls) == 2
-    assert bot.APP_COPY_GAP_S == 12
+    assert bot.APP_COPY_GAP_S == 7
+
+
+def test_a_copy_that_crossed_the_echo_resend_gets_nothing(bot, monkeypatch):
+    """The whole answer went out a second time just before the copy came in:
+    a third within seconds is airtime for nothing."""
+    from meshcore_weather import main as main_mod
+    from meshcore_weather.meshcore.delivery import DeliveryTracker, Outbound
+    tracker = DeliveryTracker()
+    monkeypatch.setattr(main_mod, "delivery_tracker", tracker)
+    asyncio.run(ask(bot, ">d"))
+    row = bot._broadcaster.rows[0][0]
+    first, second = (Outbound(kind="channel_data", hash=h, resend=None, ev=row) for h in ("aa", "bb"))
+    tracker._by_hash.update(aa=first, bb=second)
+    bot._clock.t += 9
+    first.attempts, first.last_tx_at = 2, bot._clock.t - 1
+    assert tracker.resent_at(row) is None                # one packet of two is not the answer
+    second.attempts, second.last_tx_at = 2, bot._clock.t - 1
+    asyncio.run(ask(bot, ">d"))
+    assert len(bot._broadcaster.calls) == 1
+    assert "sent again 1 s ago" in traffic_log.recent(20, kinds=("dm_copy",))[-1]["reason"]
+    bot._clock.t += 0.6                                  # the phone had time to hear it, and did not
+    asyncio.run(ask(bot, ">d"))
+    assert len(bot._broadcaster.calls) == 2
+
+
+def test_a_copy_by_dm_waits_out_the_twelve_seconds(bot):
+    """Chat apps repeat a DM by themselves 5-6 s apart when an ACK is lost,
+    which says nothing about the answer on the channel."""
+    bot._rate_check = lambda *a, **k: True
+
+    def dm():
+        asyncio.run(bot._handle_dm(PHONE + "00" * 26, "Tommy", ">d", sender_ts=TS))
+
+    dm()
+    for wait, answered in ((5.5, 1), (5.5, 1), (2, 2)):
+        bot._clock.t += wait
+        dm()
+        assert len(bot._broadcaster.calls) == answered
+
+
+def test_the_resend_passes_the_windows_once_and_a_new_request_does_not(bot):
+    asyncio.run(ask(bot, ">radar"))
+    bot._clock.t += 8
+    asyncio.run(ask(bot, ">radar"))                     # the app's resend: same ts
+    bot._clock.t += 8
+    asyncio.run(ask(bot, ">radar"))                     # a third copy meets the window again
+    bot._clock.t += 8
+    asyncio.run(ask(bot, ">radar", ts=TS + 24))         # a person tapping again
+    assert bot._broadcaster.again == [False, True, False, False]
+
+
+def test_a_resend_that_got_nothing_leaves_its_pass_for_the_next(bot):
+    asyncio.run(ask(bot, ">radar"))
+    bot._broadcaster.outcome = "rate limited"
+    bot._clock.t += 8
+    asyncio.run(ask(bot, ">radar"))
+    bot._broadcaster.outcome = "1 packet(s), 20 B"
+    bot._clock.t += 3
+    asyncio.run(ask(bot, ">radar"))
+    assert bot._broadcaster.again == [False, True, True]
+
+
+@pytest.mark.parametrize("outcome", ["0 packet(s), 0 B", "hourly budget spent, told busy"])
+def test_an_answer_that_never_went_out_does_not_use_up_the_pass(bot, outcome):
+    asyncio.run(ask(bot, ">radar"))
+    bot._broadcaster.outcome = outcome
+    bot._clock.t += 8
+    asyncio.run(ask(bot, ">radar"))
+    bot._broadcaster.outcome = "1 packet(s), 20 B"
+    bot._clock.t += 8
+    asyncio.run(ask(bot, ">radar"))
+    assert bot._broadcaster.again == [False, True, True]
+    first = bot._broadcaster.rows[0][0]
+    assert bot._broadcaster.rows[2][1] is first          # still the last answer that went out
+
+
+def test_the_answer_to_a_copy_names_the_answer_it_replaces(bot):
+    asyncio.run(ask(bot, ">d"))
+    bot._clock.t += 8
+    asyncio.run(ask(bot, ">d"))
+    (first, none), (_, earlier) = bot._broadcaster.rows
+    assert none is None and earlier is first
 
 
 def test_a_copy_of_an_unanswered_request_is_answered_at_once(bot):
