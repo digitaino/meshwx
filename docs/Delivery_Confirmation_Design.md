@@ -243,7 +243,10 @@ node's own ACK, and one of the pair was often lost. A copy of `more` got
   normally arrives as a datagram too (spec 7B): it carries the sender's own
   key prefix and timestamp, so it lands on the same copy record a DM from
   that phone would, and the app's one resend is recognised as a copy
-  whichever road each of the two took.
+  whichever road each of the two took. One exception: a datagram whose flags
+  bit 0 (reads Packed text) is clear is not a copy of one that had it set. It
+  is a new request, so an app that could not read a Packed text gets the Text
+  at once.
 - **156 bytes.** Every DM reply, page marker included, fits in 156 UTF-8
   bytes (the limit is 160; v1.15 phones receive at most 156). Pages are cut
   on bytes as well as characters, never inside a character. Channel

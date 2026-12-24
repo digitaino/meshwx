@@ -843,7 +843,8 @@ def _limit_rows(bot) -> list[dict]:
         rows.append({
             "id": "sweep",
             "name": "Alert map sweep",
-            "rule": f"one sweep of the same ground every {_span(cooldown)}, whoever asks",
+            "rule": (f"one sweep of the same ground every {_span(cooldown)}, whoever asks; "
+                     "an app's resend passes once"),
             "detail": ("never sent" if not last_sweep else
                        f"last national sweep {_ago(now - last_sweep)} ago")
                       + (f", {_states(len(cooling_states))} inside their own window"
@@ -892,7 +893,9 @@ def _limit_rows(bot) -> list[dict]:
                 "id": "radar",
                 "name": "Radar tiles",
                 "rule": (f"one packet a picture, an hour's loop at most five; the same tile of "
-                         f"the same picture once every {_span(window)}, whoever asks"),
+                         f"the same picture once every {_span(window)}, whoever asks; an app's resend "
+                         "passes once, and a loop request that lists the pictures it holds is "
+                         "not held to it"),
                 "detail": ("no radar pictures: this bot has no dish directory" if not radar.get("available")
                            else f"{len(fresh)} of {len(products)} pictures under 30 min old"
                                 + (f", {len(cooling)} tile{'' if len(cooling) == 1 else 's'} inside the window"

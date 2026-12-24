@@ -3,7 +3,7 @@
 > **Status, 2026-09-15:**
 > - Implemented: the SDR directory watcher reading bytes (5e17c64); the portal on 8081 on the Pi (569ae3c); bugs 1–3 and the §9 PFM fixes (d99d110); Alaska and Guam PFM parsing (d99d110, fbe608d); flood tags and county runs in v5 (ad6dc24) with county polygons in the bundle (a7d8ead); a warning first seen through a follow-up is sent as new (fbe608d tracker, v5 executor); radar removed (ba449f0).
 > - Changed: the bot's store keeps warnings 48 h, LSRs 24 h and everything else 12 h (6908e27); the Pi keeps EMWIN text 3 days (a4ab09a); space weather reaches apps as v5 Text subject 2 (`>space`), not 0x3E.
-> - Still open: no per-office silence monitor in the portal (the digest's `feed_health` covers only the home office, spec §5); days 4–7 of a PFM still carry wind 0 because the `Wind char` row is not applied (`parser/pfm.py`); no real-product fixture for SEL or WOU; no day-1 risk product, since outlook points are not on the feed (§10).
+> - Still open: no per-office silence monitor in the portal (the digest's `feed_health` covers only the home office, spec §5); days 4–7 of a PFM still carry wind 0 because the `Wind char` row is not applied (`parser/pfm.py`) [2026-12-24: now applied, dbd8be7]; no real-product fixture for SEL or WOU; no day-1 risk product, since outlook points are not on the feed (§10).
 > - Where the current truth lives: receiver status over the mesh is `sat` / `>sat` (4387a71, spec §8.2); the Pi's retention is `deploy/goes-cleanup/cleanup.sh`.
 
 Inspection of `mesh-wx.digitaino.com` on 2026-09-13, about 12 hours after the 1.7 GHz antenna went up. Written to decide what the v5 protocol and the bot can rely on from the satellite feed alone. Companion to `MeshWX_Airtime_Review.md`.

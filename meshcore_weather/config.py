@@ -251,8 +251,10 @@ class Settings(BaseSettings):
     # the mesh delivered 4 s apart; both were raised.
     app_packets_per_hour: int = 240       # app answers, every sender together; then "busy"
     app_sender_gap_s: float = 2.0         # one app request per radio this often
-    sweep_window_s: int = 300             # alert map: the same ground once per window, whoever asks
-    radar_window_s: int = 300             # radar: the same tile of one picture once per window
+    sweep_window_s: int = 300             # alert map: the same ground once per window, whoever asks;
+                                          # an app's resend passes once
+    radar_window_s: int = 300             # radar: the same tile of one picture once per window; an app's
+                                          # resend passes once, a loop request listing held pictures always
     part_resend_floor_s: int = 30         # a missing packet resent at most this often, whoever asks
     text_replies_per_sender_per_hour: int = 40
     text_replies_per_hour: int = 400

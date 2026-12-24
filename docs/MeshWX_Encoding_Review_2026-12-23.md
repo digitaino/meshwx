@@ -6,6 +6,16 @@ each review was then re-run by an independent verifier whose job was to refute i
 65 confirmed, 45 corrected (the corrected figures are the ones used here), 1 could not be verified,
 none refuted.
 
+> **Status, 2026-12-24:** the faults in 3.1 and 3.2 are fixed and live on WX-AUS (5cd1f7f to a0f1082),
+> except the Connecticut counties (AL-D1) and the packet spacing trial (D-1). TX-D3 is solved only
+> for Packed text, which carries a tag naming its request; a plain `>wt` Text is still matched by its
+> words. From 3.3, live: AL-3, CAD-3, CAD-4 and the pruned 32×32 radar tile in place of the 16×16
+> fallback. Not done: coverage once a day (CAD-1), the forecast on issuance (CAD-2), the 6-day
+> forecast, and `>afd` with the key messages (TX-5). From section 4, Packed text (TX-1) is live as
+> type 13, asked for with one Request flag bit, with its table fitted on products sampled across
+> 2026; the rest is not built. The clean-break formats in 5.2 to 5.4 are not built. The current
+> contract is [`MeshWX_v5_Spec.md`](MeshWX_v5_Spec.md).
+
 Nothing was changed in the bot, the apps or on the Pi. The layer write-ups, with the commands that
 reproduce every number, are in [`encoding-review-2026-12-23/layers/`](encoding-review-2026-12-23/layers/);
 the radar pictures are in [`encoding-review-2026-12-23/sheets/`](encoding-review-2026-12-23/sheets/).

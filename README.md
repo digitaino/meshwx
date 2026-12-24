@@ -19,8 +19,8 @@ NOAA EMWIN over the internet ───────┘    │ parse, schedule, �
 - **MeshWX v5 for apps.** Warnings with storm tags, polygons and county/zone runs, cancels, an active-warning digest for loss recovery, batched observations, point forecasts, text and "not available", each one MeshCore `GRP_DATA` packet on `#meshwx`. The mesh carries identifiers and numbers; the phone carries the tables. Spec: [`docs/MeshWX_v5_Spec.md`](docs/MeshWX_v5_Spec.md).
 - **Two clients.** A native iOS app ([DigitainoMesh](https://github.com/digitaino/DigitainoMesh)) and a web client in this repository (`web/`), which runs in any Chromium browser and talks to a MeshCore radio over Web Bluetooth or Web Serial. Same wire format, same tables, same words: see [The web client](#the-web-client).
 - **Text replies for people.** Anyone on `#meshwx` can send `wx austin tx`, `warn TX` or `sat`, on the channel or by DM, and get a text reply, by DM where the bot can reach them. Long replies are paged with `more`. This is how people without the app use the bot.
-- **One request grammar for apps and people.** An app sends `>f 102` and gets a binary answer on the channel for every listener; a person sends `forecast austin tx` and gets text. An app's `>` arrives as a flooded Request datagram (v5 type 9), by DM, or as channel text; the answer is the same either way.
-- **Delivery confirmation.** The radio hears a repeater's copy of each channel packet the bot sends. When none comes back within the echo window, the packet goes out once more, byte for byte the same, so nobody sees it twice. DM replies wait for the recipient's ACK instead: about 2 s after the request, one at a time per person, one timestamp for all tries (attempts 0 and 1 on the route, then one by flood). A phone's resend of a request is not answered twice.
+- **One request grammar for apps and people.** An app sends `>f 102` and gets a binary answer on the channel for every listener; a person sends `forecast austin tx` and gets text. An app's `>` arrives as a flooded Request datagram (v5 type 9), by DM, or as channel text, and gets the same answer; only a Request datagram can also ask for text in packed form.
+- **Delivery confirmation.** The radio hears a repeater's copy of each channel packet the bot sends. When none comes back within the echo window, the packet goes out once more, byte for byte the same, so nobody sees it twice. DM replies wait for the recipient's ACK instead: about 2 s after the request, one at a time per person, one timestamp for all tries (attempts 0 and 1 on the route, then one by flood). A phone's resend of a DM command is not answered twice while the reply is on its way or once it was acknowledged; an app's resend of a `>` request, sent after 10 s without an answer, is answered again.
 - **Discovery by advert.** The node is named `WX-<city>` (e.g. `WX-AUS`); apps list adverts whose name starts with `WX-`. No discovery channel, no beacon.
 - **A broadcast schedule**: five built-in broadcasts (warnings on change, the digest, observations, the home forecast, the coverage statement), plus what an operator adds in the portal: radar while there is precipitation near home, a forecast for another place, a single airport. Kept in `data/broadcast_config.json`.
 - **Radio swaps.** The bot keeps a profile of its node (identity key, name, position, LoRa settings, contacts) and can write it onto a replacement radio, asking first by default. See [`docs/Radio_Swap.md`](docs/Radio_Swap.md).
@@ -110,8 +110,8 @@ are, and nothing in it is minified.
 **`meshwx-web.zip`** is the same client as ordinary files, with a README, a
 small `serve.mjs` and `start-macos.command` / `start-windows.bat`. It wants
 Node or Python and a command, and it is there for anyone who would rather serve
-the files, host them, or read them. 5.7 MB, 20.5 MB unfolded; `--no-outlines`
-leaves out the zone and county polygons for 1.9 MB, and the maps then draw
+the files, host them, or read them. 5.8 MB, 20.6 MB unfolded; `--no-outlines`
+leaves out the zone and county polygons for 2.0 MB, and the maps then draw
 without the shapes.
 
 Both are attached to the
@@ -151,16 +151,19 @@ byte, when it hears no echo.
 | 9 | Request: an app's `>` request, the one message that travels app -> bot | 14 B + the text (a `>d` is 16 B) | sent by the app, flooded on `#meshwx` |
 | 10 | Area sweep: what is active, for the country or the states asked about, as runs of UGC numbers | up to 8 packets of 36 runs | on request only |
 | 11 | Radar: one tile of a radar picture, 32 x 32 cells in four precipitation levels | always one packet, 13 to 157 B | on request; each new picture while there is precipitation near home, if the operator adds it |
+| 13 | Packed text: the same answers as type 6, coded with a fixed table in the bundle (`text_table_1.json`) | up to 4 packets of 145 B of code | on request only, to an app whose Request datagram says it reads it (flags bit 0); every other request gets Text |
 
 Requests start with `>` and are normally flooded on `#meshwx` as a Request
-datagram, which names the bot it asks; a DM and channel text work too. The
-answer is the same either way: v5 messages flooded on `#meshwx`, to
-everyone, so one request serves every app listening.
+datagram, which names the bot it asks; a DM and channel text work too.
+Either way the answer is v5 messages flooded on `#meshwx`, to everyone, so
+one request serves every app listening. The one difference: an app that
+reads Packed text says so with flags bit 0 of its Request datagram and gets
+text answers in that form; a request by DM or channel text gets Text.
 
 | Request | Answer |
 |---|---|
 | `>d` | Digest |
-| `>w`, `>w SV.W.EWX.42`, `>w TXC453`, `>w TXZ192` | Warnings in coverage then a Digest; one warning by identity; or the warnings touching a county or zone |
+| `>w`, `>w SV.W.EWX.42`, `>w TXC453`, `>w TXZ192` | Warnings in coverage, the six most severe when there are more, then a Digest; one warning by identity; or the warnings touching a county or zone (six at most) |
 | `>wt SV.W.EWX.42` | That warning's narrative as Text |
 | `>wmap`, `>wmap all`, `>wmap TXOK` | Area sweep: warnings and watches, with advisories, or only for some states |
 | `>part 212 1,4,6` | Those packets of a multi-packet answer again |
@@ -309,7 +312,7 @@ Radar can be added (below); everything narrative is request-only.
 |---|---|---|
 | `warnings` | 2 min | New and changed warnings in coverage, a Cancel for one that ended early, and one repeat of a tornado, severe thunderstorm, flash flood or extreme wind warning 90 s later |
 | `digest` | 180 min | The active-warning Digest (also a minute after any Cancel) |
-| `observations` | 60 min | One packet for up to 12 stations within the radius that reported in the last 120 min |
+| `observations` | 60 min, at a fixed minute between :03 and :07 past the hour (the bot's key sets which) | One packet for up to 12 stations within the radius that reported in the last 120 min |
 | `forecast` | 360 min | The forecast for the home point (location `home`: the first home city, resolved when the job runs) |
 | `coverage` | 180 min | The Coverage statement: centre, radius, offices and zones this bot carries |
 
@@ -789,7 +792,7 @@ box) and `deploy/pi.env.example` (receiver Pi) are starting points.
 
 Once the bot is running, **the broadcast schedule is managed in the portal** (Mesh › Scheduled broadcasts) and kept in `data/broadcast_config.json`, not in environment variables. The five built-in broadcasts can be turned off or run less often, not removed. Add a broadcast offers three things: radar while there is precipitation near home, a forecast for another place (city and state, ZIP code or lat,lon) and one airport's observations. It shows what one run sends, its airtime and its share of the hourly ceiling before you save. Each row then says what the last run sent, or why it sent nothing.
 
-Radar sends the radar tile over your area, one packet per picture, while there is precipitation within a distance of home you set (the coverage radius by default), and one picture more when it clears; nothing while it is dry. You choose what counts (any precipitation, moderate and heavier, or heavy only) and how often a picture may go: every new picture (15 min), every 30 min or every hour. The bot looks for a new picture every minute. The tile is the narrowest that holds the whole circle. In the lower 48, 40 km around home is the 2° Local tile almost everywhere, 80 km mostly the 4° Regional one, and 120 km the Regional or the 8° Wide one about equally often. It needs the dish's radar pictures.
+Radar sends the radar tile over your area, one packet per picture, while there is precipitation within a distance of home you set (the coverage radius by default), and one picture more when it clears; nothing while it is dry. You choose what counts (any precipitation, moderate and heavier, or heavy only) and how often a picture may go: every new picture (15 min), every 30 min or every hour. The bot looks for a new picture every minute. The interval is counted between the times the pictures were taken, not between sends, and a picture up to 5 minutes early still counts. The tile is the narrowest that holds the whole circle. In the lower 48, 40 km around home is the 2° Local tile almost everywhere, 80 km mostly the 4° Regional one, and 120 km the Regional or the 8° Wide one about equally often. It needs the dish's radar pictures.
 
 ## Data sources
 
@@ -818,6 +821,9 @@ People talk on `#meshwx` too, and the bot leaves that alone. On the channel
 a message with no command word is answered only when it is a ZIP or a
 `city ST` that names a place (`austin tx`, `78644`); a bare word is not
 enough, because nice, cool and hope are towns and lol and hey are airports.
+The one exception is a misspelt `forecast`: `forcast 78767` is answered
+`Did you mean "forecast 78767"?`, without the forecast.
+`forcast looks bad tonight` is still left alone.
 A word people also use in sentences (`weather`, `forecast`, `warn`,
 `radar`, `outlook`, `rain`, `storm`, `more`) followed by a sentence that
 names no place gets no reply either: `forecast looks bad tonight`. Emoji and
@@ -833,7 +839,7 @@ as dropped, "conversation, not a request". By DM every message is a request.
 | `warn`, `warn <ST>`, `warn <city ST or ZIP>` | `warn KS`, `warn 78701` | Active watches, warnings and advisories: national, a state, or a place |
 | `outlook <city ST or ZIP>` | `outlook Des Moines IA` | Hazardous weather outlook |
 | `storm [ST or city ST]` | `storm SD` | Storm reports from the last 6 hours (the home state without an argument) |
-| `rain [ST or city ST]` | `rain FL` | Rainfall reports (the home state without an argument) |
+| `rain [ST or city ST]` | `rain FL` | Cities in the state where it is raining now, from the newest weather roundups; snow is not listed (the home state without an argument) |
 | `metar <ICAO, city ST or ZIP>` | `metar KJFK`, `metar 78701` | Raw METAR from the nearest station with one under 2 h old; with none, the newest up to 12 h old, labelled: `METAR (KAUS 45km, 5h old) KAUS 170153Z …`. Past 12 h: `no METAR within 12h from nearby stations` |
 | `taf <ICAO, city ST or ZIP>` | `taf KJFK` | Terminal aerodrome forecast |
 | `space` | `space` | Space weather |
@@ -896,8 +902,10 @@ hour, then "busy"). Anything else over a limit gets no reply. Every number
 here is a setting, changed live on the portal's Text bot page under Limits
 and cooldowns. A resend of a request is never
 held to the 5 seconds and costs nothing unless something is sent for it; a
-`>` request sent again, by datagram or by DM, is answered again only 12
-seconds after the last answer went out.
+`>` request sent again is answered again only 7 seconds (by datagram) or 12
+seconds (by DM) after the last answer went out. An app's own resend, with
+the same timestamp, passes the 5-minute radar window and the alert map
+cooldown once.
 
 ### Admin commands
 
@@ -1030,6 +1038,7 @@ right.
 - [`docs/Security_Notes.md`](docs/Security_Notes.md) — 2026-09-14: what an attacker can reach before going live, and what is left
 - [`docs/Accuracy_Audit_2026-09-14.md`](docs/Accuracy_Audit_2026-09-14.md) — 2026-09-14: answers checked against independent sources, the fixes, and `scripts/audit.py`
 - [`docs/Admin_Portal_Review_2026-09-14.md`](docs/Admin_Portal_Review_2026-09-14.md) — 2026-09-14: the portal revamp record
+- [`docs/MeshWX_Encoding_Review_2026-12-23.md`](docs/MeshWX_Encoding_Review_2026-12-23.md) — 2026-12-23: how each message type is encoded, the faults found, and which format changes are worth having
 
 ## Safety
 
@@ -1054,7 +1063,7 @@ Shipped:
 - [x] EMWIN from the GOES-19 dish via goestools (`MCW_EMWIN_SOURCE=sdr`)
 - [x] pyIEM canonical NWS product parsing (VTEC, UGC, polygons) and a VTEC event lifecycle tracker
 - [x] PFM forecast source, sent as whole days
-- [x] MeshWX v5: warnings, cancels, digest, observations with per-station ages, forecasts, text, coverage, alert maps and radar tiles with loops, each one `GRP_DATA` packet on `#meshwx`, and the `>` request grammar with the Request datagram
+- [x] MeshWX v5: warnings, cancels, digest, observations with per-station ages, forecasts, text (packed for apps that read it), coverage, alert maps and radar tiles with loops, each one `GRP_DATA` packet on `#meshwx`, and the `>` request grammar with the Request datagram
 - [x] App requests answered on the channel so one request serves every listener
 - [x] Discovery by advert (`WX-<city>` chat node)
 - [x] Echo tracking and one byte-identical resend; DM ACKs; optional CoreScope check
