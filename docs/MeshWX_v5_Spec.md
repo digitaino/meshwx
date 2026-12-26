@@ -747,6 +747,24 @@ trimmed reply carries no ellipsis: the flag is the signal. (Only a single word l
 whole reply is cut inside itself.) A cut reply and a reply with a chunk missing are different
 things (section 18.5).
 
+**A forecast discussion** goes out without its product header, its lines joined, in the office's
+order, and is nearly always cut. A phone shows the office's key messages first, so a bot keeps them
+in the excerpt. When the reply would cut or drop them, the office's section that holds them is sent
+first and the rest follows in the office's order:
+
+- a `.KEY MESSAGES...` section written after an update or a "what has changed" section moves alone;
+- a previous discussion sent again (`.PREV DISCUSSION... /Issued 343 PM PST .../`, then
+  `KEY MESSAGES...`) moves whole, with the line that names and dates it, so a phone can age its
+  points and finds the `DISCUSSION...` line that ends the list. The office's update then follows it;
+- key messages written above the first section (`Key Points:` when one office writes for another)
+  start the text.
+
+A bot rewrites no word of the office. It may add the office's own section mark, `&&`, between the
+parts it reordered, and it leaves a note to other offices (`...New AVIATION...`) at the top. The
+test is made for each reply, so a Packed reply that holds the key messages keeps the office's order
+where a Text reply of the same discussion does not. Key messages written for one region under a
+forecast section (Anchorage) and lists for pilots, mariners or fire crews stay where they are.
+
 ### 8.1 Packed text (type 13)
 
 The same reply with its words written as codes of a table both ends hold, about 2 bits a character

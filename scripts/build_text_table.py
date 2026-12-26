@@ -100,7 +100,7 @@ def day_texts(job: "tuple[str, list[str]]") -> "list[tuple[str, str, str, str]]"
     from meshcore_weather.emwin.fetcher import parse_emwin_file
     from meshcore_weather.geodata import resolver
     from meshcore_weather.parser.weather import WeatherStore
-    from meshcore_weather.protocol import broadcaster, v5_builders as b, warnings
+    from meshcore_weather.protocol import discussion, v5_builders as b, warnings
 
     products = {}
     for folder in folders:
@@ -120,7 +120,7 @@ def day_texts(job: "tuple[str, list[str]]") -> "list[tuple[str, str, str, str]]"
     for product in products:
         kind, office, raw = product["awips_id"][:3], product["awips_id"][3:], product["raw_text"]
         if kind == "AFD":
-            add("afd", office, broadcaster._afd_body(raw))
+            add("afd", office, discussion.body(raw))
         elif kind == "HWO":
             for _, segment in services._hwo_segments(raw):
                 add("hwo", office, services.hwo_summary(segment))

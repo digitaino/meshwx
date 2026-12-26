@@ -21,7 +21,7 @@ from meshcore_weather.geodata import resolver
 from meshcore_weather.meshcore.delivery import delivery_tracker
 from meshcore_weather.meshcore.radio import MeshcoreRadio
 from meshcore_weather.parser.weather import WeatherStore
-from meshcore_weather.protocol import v5
+from meshcore_weather.protocol import discussion, v5
 from meshcore_weather.protocol import v5_builders as b
 from meshcore_weather.protocol.coverage import Coverage
 from meshcore_weather.protocol.warnings import extract_active_warnings
@@ -656,7 +656,8 @@ class AppResponder:
                     break
             if prod is None:
                 return [b.not_available(seq.next(), bot, "a", v5.REASON_NO_DATA)]
-            return b.text_messages(seq, bot, v5.SUBJECT_AFD, _afd_body(prod.raw_text),
+            text = discussion.reply_text(prod.raw_text, lambda t: b.text_reach(t, packed))
+            return b.text_messages(seq, bot, v5.SUBJECT_AFD, text,
                                    source=self.store.product_source(prod), packed=packed)
 
         if cmd in ("metar", "taf"):
@@ -728,16 +729,3 @@ class AppResponder:
             if tf is not None:
                 source = self.store.product_source(tf.product)   # this one does carry it
         return b.text_messages(seq, bot, v5.SUBJECT_METAR, text, source=source, packed=packed) if text else []
-
-
-def _afd_body(raw: str) -> str:
-    """The forecast discussion without its product header, whole:
-    `v5_builders.text_messages` trims it at a sentence to what the answer's
-    message type holds, and flags the reply as cut."""
-    lines = raw.splitlines()
-    start = 0
-    for i, line in enumerate(lines[:30]):
-        if line.strip().startswith(".") and "DISCUSSION" not in line.upper():
-            start = i
-            break
-    return " ".join(l.strip() for l in lines[start:] if l.strip() and not l.strip().startswith("$$"))

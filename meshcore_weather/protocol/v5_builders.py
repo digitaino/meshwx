@@ -1154,13 +1154,32 @@ def packed_table() -> v5.TextTable | None:
 def fit_packed(text: str, table: v5.TextTable) -> tuple[list[bytes], bool]:
     """The chunk bodies of `text` as Packed text, and whether it was cut: the
     same stops as `fit_text`, at what MAX_PACKED_CHUNKS chunks hold."""
-    parse = v5.TextParse(table, text, v5.MAX_PACKED_CHUNKS * v5.MAX_PACKED_BYTES * 8)
-    if parse.reach == len(text):
-        whole = parse.bodies(len(text))
-        if whole is not None:
-            return whole, False
-    end = _cut_end(text, min(parse.reach, len(text) - 1), lambda i: parse.bodies(i) is not None)
-    return parse.bodies(end), True
+    parse = _packed_parse(text, table)
+    end = _packed_end(parse, text)
+    return parse.bodies(end), end < len(text)
+
+
+def _packed_parse(text: str, table: v5.TextTable) -> v5.TextParse:
+    return v5.TextParse(table, text, v5.MAX_PACKED_CHUNKS * v5.MAX_PACKED_BYTES * 8)
+
+
+def _packed_end(parse: v5.TextParse, text: str) -> int:
+    """How many characters of `text` a Packed reply holds: all of it, or up
+    to the stop `_cut_end` finds (always short of the whole text)."""
+    if parse.reach == len(text) and parse.bodies(len(text)) is not None:
+        return len(text)
+    return _cut_end(text, min(parse.reach, len(text) - 1), lambda i: parse.bodies(i) is not None)
+
+
+def text_reach(text: str, packed: v5.RequestTag | None = None) -> int:
+    """How many characters of `text`, whitespace collapsed, `text_messages`
+    would send for the same `packed`. For a caller that orders a long text by
+    what the reply will hold."""
+    text = " ".join(text.split())
+    table = packed_table() if packed is not None else None
+    if table is not None:
+        return _packed_end(_packed_parse(text, table), text)
+    return len(fit_text(text)[0])
 
 
 def text_messages(seq: SeqCounter, bot: int, subject: int, text: str,
