@@ -71,5 +71,12 @@
  "weather.areaMap.pickerSelected": "%lld geselecteerd",
  "weather.requests.allTitle": "Alle verzoeken",
  "weather.radar.empty": "Nog geen radarbeeld.",
- "weather.radar.ask": "%@ om het radarbeeld vragen"
+ "weather.radar.ask": "%@ om het radarbeeld vragen",
+ "weather.radar.moved": "De neerslag is sindsdien verplaatst.",
+ "weather.radar.width": "Breedte",
+ "weather.radar.notAsked": "Nog niet opgevraagd.",
+ "weather.radar.partial": "Een deel van dit gebied valt buiten het radarbeeld.",
+ "weather.radar.coarse": "Een druk beeld, met half zoveel detail verstuurd om in één pakket te passen.",
+ "weather.radar.loop.askWeb": "Laatste uur opvragen",
+ "weather.radar.loop.footnote": "Beelden die dit apparaat al heeft, worden niet opnieuw verstuurd."
 }

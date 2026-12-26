@@ -273,9 +273,11 @@ def _build_coverage(job: BroadcastJob, ctx: ExecutorContext) -> list[bytes]:
     heard: that guess told a real phone WX-AUS might not carry alerts for its
     own home county (spec 10). Not while the coverage is blocked: it would
     state an area the bot is not serving."""
+    from meshcore_weather.radar import service as radar_service
     if area_blocked(job, ctx):
         return []
-    msg = b.coverage_message(ctx.seq.next(), ctx.bot, ctx.coverage, ctx.home, ctx.radius_km)
+    msg = b.coverage_message(ctx.seq.next(), ctx.bot, ctx.coverage, ctx.home, ctx.radius_km,
+                             abilities=radar_service.shared().abilities())
     if not msg:
         ctx.reason = "the bot states neither a centre nor a zone"
         return []

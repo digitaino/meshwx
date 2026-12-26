@@ -149,6 +149,7 @@ def reencode(d: dict) -> bytes:
             ],
             zones_cut=d["zones_cut"],
             offices_cut=d["offices_cut"],
+            abilities=d.get("abilities"),
         )
     if name == "area_sweep":
         return v5.encode_area_sweep(
@@ -168,7 +169,7 @@ def reencode(d: dict) -> bytes:
             scope=d["scope"],
             scoped=d["scoped"],
         )
-    if name == "radar":
+    if name in ("radar", "radar_fine"):
         return v5.encode_radar(
             seq,
             bot,
@@ -257,12 +258,12 @@ def test_header_range_checks(seq, bot):
 
 
 def test_unknown_type_decodes_as_header_only():
-    data = v5.encode_header(9, BOT, 14, 3) + b"\x01\x02"
+    data = v5.encode_header(9, BOT, 15, 3) + b"\x01\x02"
     out = v5.decode(data)
     assert out == {
         "seq": 9,
         "bot": BOT,
-        "type": 14,
+        "type": 15,
         "name": "unknown",
         "flags": 3,
     }
@@ -1267,7 +1268,7 @@ def test_protocol_json_v5_block():
 
     with open(PROTOCOL_PATH, encoding="utf-8") as fh:
         proto = json.load(fh)
-    assert proto["version"] == 19
+    assert proto["version"] == 20
     assert "docs/MeshWX_v5_Spec.md" in proto["v5"]["notes"]
     # A warning's start, two bytes after the issue time.
     assert proto["v5"]["record_sizes"]["warning_begins"] == 2
@@ -1288,7 +1289,7 @@ def test_protocol_json_v5_block():
     assert block["types"] == {
         "warning": 1, "cancel": 2, "digest": 3, "observations": 4,
         "forecast": 5, "text": 6, "not_available": 7, "coverage": 8,
-        "request": 9, "area_sweep": 10, "radar": 11, "packed_text": 13,
+        "request": 9, "area_sweep": 10, "radar": 11, "packed_text": 13, "radar_fine": 14,
     }
     # Packed text: the limits, the flag that asks for it and the code tables.
     packed = block["packed_text"]
@@ -1319,6 +1320,21 @@ def test_protocol_json_v5_block():
     # Revision 13: the last hour.
     assert (radar["loop"]["window_minutes"], radar["loop"]["max_frames"], radar["loop"]["min_spacing_minutes"]) == (
         v5.RADAR_LOOP_WINDOW_MIN, v5.RADAR_LOOP_MAX_FRAMES, v5.RADAR_LOOP_MIN_SPACING_MIN)
+    # The 1 degree tile, and the byte of a Coverage that announces it.
+    from meshcore_weather.radar.tiles import FINE_MIN_PX_PER_DEGREE, tile_span
+    fine = radar["fine"]
+    assert (fine["type"], fine["zoom"]) == (v5.TYPE_RADAR_FINE, v5.RADAR_FINE_ZOOM) == (14, -1)
+    assert fine["span_degrees"] == tile_span(v5.RADAR_FINE_ZOOM) == 1 and fine["step_degrees"] == 0.5
+    assert fine["max_product"] == v5.MAX_RADAR_FINE_PRODUCT == 31
+    assert fine["min_px_per_degree"] == FINE_MIN_PX_PER_DEGREE == 30
+    assert fine["request_token"] == "z-1"
+    assert fine["shape"] == {"half_south": 1, "half_west": 2, "product_shift": 2, "product_mask": 31, "reserved": 128}
+    assert block["flags"]["radar_fine"] == block["flags"]["radar"]
+    assert block["coverage_abilities"] == {"radar_fine": v5.COVERAGE_ABILITY_RADAR_FINE} == {"radar_fine": 1}
+    assert block["limits"]["radar_fine_cells_bytes"] == [1, v5.MAX_SEND - 12] == [1, 145]
+    assert block["record_sizes"]["radar_fine_fixed"] == 12 and block["record_sizes"]["coverage_abilities"] == 1
+    assert radar["shape"] == {"zoom_mask": 3, "product_shift": 2}
+    assert "Radar fine (type 14)" in block["notes"]
     assert block["flags"]["coverage"] == {
         "zones_truncated": v5.FLAG_COVERAGE_ZONES_CUT,
         "offices_truncated": v5.FLAG_COVERAGE_OFFICES_CUT,
@@ -1406,6 +1422,7 @@ def test_vectors_cover_every_message_type():
     assert names == {
         "warning", "cancel", "digest", "observations", "forecast", "text",
         "not_available", "coverage", "request", "area_sweep", "radar", "packed_text",
+        "radar_fine",
     }
 
 
@@ -1632,3 +1649,109 @@ def test_a_warning_narrative_is_not_cut_at_500_characters():
     assert len(text) > 500 and text.endswith("flood-prone locations.")
     assert "WHEN: From Wednesday evening through Friday evening." in text
     assert "monitor later forecasts" not in text                               # the boilerplate still stops it
+
+
+# ---------------------------------------------------------------------------
+# Radar fine (type 14, spec 13.6) and the abilities byte of a Coverage
+# ---------------------------------------------------------------------------
+
+
+def _fine(south=30.0, west=-98.0, product=1, rows=None, **kw) -> bytes:
+    return v5.encode_radar(1, BOT, taken_min=29832458, south=south, west=west, zoom=v5.RADAR_FINE_ZOOM,
+                           product=product, rows=rows or [[0] * 32 for _ in range(32)], **kw)
+
+
+HALVES = [-1.0, -0.5, 0.0, 0.5, 1.0]
+
+
+@pytest.mark.parametrize("south, west", [
+    *[(s, w) for s in (-90, 89) for w in (-180, 179)],
+    *[(s, w) for s in HALVES for w in HALVES],
+])
+def test_the_edges_of_a_fine_tile_round_trip(south, west):
+    data = _fine(south, west)
+    # Whole degrees rounded down; the half is always added.
+    assert int.from_bytes(data[8:9], "little", signed=True) == south // 1
+    assert int.from_bytes(data[9:11], "little", signed=True) == west // 1
+    out = roundtrip(data)
+    assert (out["name"], out["type"], out["zoom"]) == ("radar_fine", 14, -1)
+    assert (out["south"], out["west"], out["product"]) == (south, west, 1)
+
+
+@pytest.mark.parametrize("bad", [
+    dict(south=30.25), dict(west=-97.75), dict(product=32), dict(product=-1),
+    dict(south=-90.5), dict(south=89.5), dict(west=-180.5), dict(west=179.5),
+    dict(bounds=(5, 4, 0, 31)), dict(bounds=(0, 32, 0, 31)),
+])
+def test_what_the_encoder_refuses_in_a_fine_tile(bad):
+    with pytest.raises(ValueError):
+        _fine(**bad)
+
+
+def test_no_encoder_takes_a_zoom_past_either_end():
+    rows = [[0] * 32 for _ in range(32)]
+    for zoom in (-2, 4):
+        with pytest.raises(ValueError, match="zoom must be"):
+            v5.encode_radar(1, BOT, taken_min=1, south=30, west=-98, zoom=zoom, product=1, rows=rows)
+
+
+@pytest.mark.parametrize("why, hexdata", [
+    ("west 179.5", "017a4ce40a35c7011eb3000600"),
+    ("west -180.5", "017a4ce40a35c7011e4bff0600"),
+    ("south 89.5", "017a4ce40a35c701599eff0500"),
+    ("no cells", "2e7a4ce40a35c7011561ff32"),
+    ("no cells after the bounds", "2d7a4ce70a35c701189dff050007000f"),
+    ("bounds the wrong way round", "2d7a4ce70a35c701189dff050700000fe20a3620081022180000"),
+    ("bounds outside 16 x 16", "2d7a4ce70a35c701189dff0500070010e20a3620081022180000"),
+    ("a tree cut off", "2c7a4ce40a35c7011e9eff04ccea344a"),
+])
+def test_a_broken_fine_tile_is_refused(why, hexdata):
+    with pytest.raises(ValueError):
+        v5.decode(bytes.fromhex(hexdata))
+
+
+def test_a_fine_tile_with_the_reserved_bit_is_an_unknown_message():
+    """A later form of the cells must not be drawn as this one, and must not
+    count as a packet that was missed."""
+    unknown = {"seq": 46, "bot": BOT, "type": 14, "name": "unknown", "flags": 4}
+    assert v5.decode(bytes.fromhex("2e7a4ce40a35c7011561ffb200")) == unknown
+    # Whatever else is in it: the bit is looked at first.
+    assert v5.decode(bytes.fromhex("2e7a4ce40a35c7011561ffb2")) == unknown
+    assert v5.decode(bytes.fromhex("2e7a4ce40a35c7017f7f7fff")) == unknown
+
+
+def test_bytes_after_the_tree_and_an_unknown_product_are_read():
+    data = _fine(product=31)
+    assert v5.decode(data + b"\xff\xff") == v5.decode(data) and v5.decode(data)["product"] == 31
+
+
+def test_type_11_has_the_bytes_it_always_had():
+    """80 packets of zoom 0 to 3 and what they decode to, hashed with the codec
+    as it was before type 14."""
+    import hashlib
+    import random
+    rng, digest = random.Random(14), hashlib.sha256()
+    for zoom in range(4):
+        for product in (0, 1, 31, 32, 63):
+            for n in (16, 32):
+                rows = [[rng.choice((0, 0, 1, 2, 3)) if r < 8 and c < 8 else 0 for c in range(n)] for r in range(n)]
+                for bounds in (None, (0, n - 2, 0, n - 1)):
+                    south, west = v5.radar_tile(rng.uniform(-80, 80), rng.uniform(-170, 170), zoom)
+                    data = v5.encode_radar(1, BOT, taken_min=29832458, south=south, west=west, zoom=zoom,
+                                           product=product, rows=rows, bounds=bounds, source=v5.SOURCE_GOES)
+                    assert data[3] >> 4 == v5.TYPE_RADAR and isinstance(south, int)
+                    digest.update(data)
+                    digest.update(repr(v5.decode(data)).encode())
+    assert digest.hexdigest()[:16] == "450d7f4afe1dbb50"
+
+
+def test_the_abilities_byte_of_a_coverage():
+    vectors = {v["name"]: bytes.fromhex(v["hex"]) for v in _vectors()}
+    without, one = vectors["coverage_wx_aus"], vectors["coverage_wx_aus_abilities"]
+    assert one == without + b"\x01"
+    assert "abilities" not in v5.decode(without)
+    assert v5.decode(one) == {**v5.decode(without), "abilities": 1}
+    assert v5.decode(one + b"\x07\x09") == v5.decode(one)            # what follows the byte is ignored
+    assert v5.decode(without + b"\x00")["abilities"] == 0
+    with pytest.raises(ValueError):
+        v5.encode_coverage(1, BOT, lat=0, lon=0, abilities=256)

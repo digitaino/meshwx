@@ -1,7 +1,7 @@
 # MeshWX v5: the weather protocol for MeshCore apps
 
-**Protocol version 5.** Bundle: `protocol.json` version 19, `index.json` version 2,
-`pfm_points.json` version 2, `zips.json` version 1, text table 1. Updated 24 December 2026.
+**Protocol version 5.** Bundle: `protocol.json` version 20, `index.json` version 2,
+`pfm_points.json` version 2, `zips.json` version 1, text table 1. Updated 25 December 2026.
 
 MeshWX is how a weather bot on a [MeshCore](https://meshcore.co) mesh tells apps about the
 weather: National Weather Service warnings, current conditions, forecasts, alert maps, radar and
@@ -50,7 +50,7 @@ not repeat it, or it is a new life-safety warning (section 3.6).
 10. [Coverage (type 8)](#10-coverage-type-8)
 11. [Request (type 9)](#11-request-type-9)
 12. [Area sweep (type 10)](#12-area-sweep-type-10)
-13. [Radar (type 11)](#13-radar-type-11)
+13. [Radar (types 11 and 14)](#13-radar-types-11-and-14)
 14. [Requests](#14-requests)
 15. [What a bot sends unasked](#15-what-a-bot-sends-unasked)
 16. [The preload bundle](#16-the-preload-bundle)
@@ -68,7 +68,8 @@ not repeat it, or it is a new life-safety warning (section 3.6).
 [Appendix A: test vectors](#appendix-a-test-vectors)
 
 Sections 3 to 13 are the message types in type order: the section for type *n* is *n* + 2. Packed
-text (type 13) is a Text in another form and is in section 8.
+text (type 13) is a Text in another form and is in section 8. Radar fine (type 14) is a Radar tile
+of 1 degree and is in section 13.6.
 
 ---
 
@@ -224,7 +225,8 @@ Every message starts with these 4 bytes.
 | 10 | Area sweep | bot → app | 12 |
 | 11 | Radar | bot → app | 13 |
 | 13 | Packed text | bot → app | 8.1 |
-| 12, 14, 15 | Free for third-party experiments. A bot never sends them | | |
+| 14 | Radar fine | bot → app | 13.6 |
+| 12, 15 | Free for third-party experiments. A bot never sends them | | |
 
 ### 2.3 Data source
 
@@ -298,7 +300,7 @@ So a decoder:
   Request and Area sweep end in a field that runs to the end of the packet, so they cannot grow at
   the tail. A Digest and an Observations batch grow after their alert count (section 5), one field
   after another in the order the fields were added, and a later field is never sent without the ones
-  before it;
+  before it. A Coverage grows after its last run, by its `abilities` byte (section 10);
 - **never rejects a message for being longer than a bot sends.** Anything up to 165 bytes of
   `data` is valid;
 - **rejects a message that is shorter than its own fields and counts require.** It may also reject
@@ -896,18 +898,26 @@ Flags nibble: bit 0 = the zone runs were cut, bit 1 = the office list was cut (b
 | 14 | `n` | offices | u8 each, an index into `index.json` `offices`, ascending: every office whose zones the bot covers, and any the operator named. An office the bundle does not list is left out |
 | 14 + `n` | 1 | `k` | Zone-run count, 0 to 30 |
 | 15 + `n` | 4 × `k` | runs | The Warning's area runs (section 3.3) |
+| 15 + `n` + 4 × `k` | 1 | `abilities` | Present when the packet is long enough to hold it. Bit 0: the bot answers `>radar … z-1` with a 1 degree tile (section 13.6). The other bits are 0; ignore them. Absent means none, the same as 0 |
 
 Example: the vector `coverage_wx_aus` is 39 bytes: 14 fixed, 4 offices (EWX, FWD, HGX, SJT), then
 36 zones in 5 runs (TXZ155-160, TXZ170-175, TXZ186-197, TXZ205-211, TXZ221-225) inside 120 km of
 30.2672, −97.7431, with a station cap of 13 (what fits without ages; a bot that sends ages states
-12).
+12). It has no `abilities` byte; `coverage_wx_aus_abilities` is the same with the byte `01` at the
+end, 40 bytes.
+
+A bot sends `abilities` only when it has something to announce, so a bot without radar leaves it out.
+Read it from the newest statement held: a later statement without the byte withdraws what an earlier
+one announced.
 
 A bot configured by forecast zone sends runs with the county bit clear; a bot configured by county
 may set it, so read it either way.
 
 **Cut lists.** 22 offices and 30 runs together are 14 + 22 + 1 + 120 = 157 bytes, the send limit
 exactly. A larger coverage is cut: the bot keeps the runs that account for the most zones (in
-ascending order) and sets flags bit 0, and keeps the 22 lowest office indices and sets bit 1.
+ascending order) and sets flags bit 0, and keeps the 22 lowest office indices and sets bit 1. With
+the `abilities` byte those two maximums together would be 158 bytes, so such a bot sends 22 offices
+and 29 runs, 154 bytes, and sets bit 0.
 **Read a cut list as incomplete, never as a denial.** With bit 0 set, a zone absent from the runs
 may still be covered: say "not listed", never "not covered". With both bits clear the lists are
 complete, and a zone that is absent really is outside the bot's area. An app may say what a bot
@@ -1104,10 +1114,11 @@ names and of nothing else.
   because that phone heard no answer. It does not pass the budget, and the sweep it brings starts the
   5 minutes again at its own level. A plain one does not shorten the 5 minutes of an `all` sweep.
 
-## 13. Radar (type 11)
+## 13. Radar (types 11 and 14)
 
 One tile of a radar picture: where there is precipitation, in four levels, over a fixed square of
-the earth. Always one packet.
+the earth. Always one packet. A tile of 2, 4, 8 or 16 degrees is type 11, and sections 13.1 to 13.5
+describe it; a tile of 1 degree is type 14, the same body with finer edges, in section 13.6.
 
 **Where the pictures come from.** The EMWIN stream a bot's dish receives carries the Weather
 Service's radar mosaics, a national picture and fourteen regional ones, a new one of each every 15
@@ -1137,7 +1148,8 @@ phone can use.
 
 ### 13.1 The tile
 
-- `zoom` is 0 to 3. A tile spans `2^(zoom + 1)` degrees on each side: 2, 4, 8 or 16.
+- `zoom` is 0 to 3 in type 11. A tile spans `2^(zoom + 1)` degrees on each side: 2, 4, 8 or 16.
+  Zoom −1, a tile of 1 degree, travels as type 14 (13.6).
 - The grid is 32 × 32 cells, so a cell is `span / 32` degrees: 1/16 of a degree at zoom 0 (about
   7 km north to south), then 1/8, 1/4 and 1/2.
 - Tiles sit on a lattice of **half** their span, `step = 2^zoom` degrees, so they overlap. The tile
@@ -1150,8 +1162,8 @@ phone can use.
 
   Use `floor(x + 0.5)`, not your language's `round`: a tie must fall the same way on the bot and on
   every phone. The place asked about is then never closer to an edge than a quarter of the span,
-  55 km at zoom 0. `south` and `west` are whole degrees at every zoom. A client computes the same
-  tile to know which answer is its own.
+  55 km at zoom 0. `south` and `west` are whole degrees at every zoom of type 11. A client computes
+  the same tile to know which answer is its own.
 - A tile holds `south <= lat < south + span` and `west <= lon < west + span`: edges are
   half-open. A coordinate's cell, with `size` 32 (16 in a coarse tile) and `cell = span / size`, is
   `row = floor((south + span − lat) / cell)` and `col = floor((lon − west) / cell)`, each clamped
@@ -1242,7 +1254,8 @@ or reason 3 where the Alaska picture reaches far enough to be cut.
 - The same tile cut from the same picture is the same bytes, and everyone in range already has
   them. Asked for again within **5 minutes**, it is answered Not available `x`, reason 4, with the
   two exceptions below. The window is keyed on `(south, west, zoom, taken)`, so a newer picture is
-  never held back by an older one, and a wider tile is a different tile.
+  never held back by an older one, and a wider tile is a different tile: a 1 degree tile and a 2
+  degree tile are different tiles, and neither holds the other back.
 - Two requests say that the phone may lack the picture, and the window does not hold them back: a
   resend (a copy with the same `ts`, section 11), once per request, and a loop request that lists
   the pictures it holds (section 13.5). A person who asks again sends a new request, and gets reason 4.
@@ -1254,11 +1267,15 @@ or reason 3 where the Alaska picture reaches far enough to be cut.
 ### 13.5 The last hour
 
 `>radar <place> [z<n>] loop [HHMM ...]` asks for the pictures of the last hour of one tile, so a
-client can play them as a loop. Nothing new goes on the wire: each picture is an ordinary Radar
-packet, and its `taken` says which picture it is. The bot:
+client can play them as a loop. `z<n>` can be `z-1`. Nothing new goes on the wire: each picture is
+an ordinary Radar packet, or a Radar fine packet for `z-1`, and its `taken` says which picture it is.
+The bot:
 
 1. Finds the tile and the product as for one picture (13.1, and the start of section 13), from the
-   newest picture of that product at most 60 minutes old. None: Not available `x`, reason 0.
+   newest picture of that product at most 60 minutes old. None: Not available `x`, reason 0. For
+   `z-1` the picture is found by 13.6. When none serves, there is no loop: the answer is one zoom 0
+   tile, as for `z-1` without `loop`. The `HHMM` groups then play no part, and the 5-minute window
+   holds for that tile unless the request is a resend.
 2. Walks back through older pictures of **the same product only**: each one whose `taken` is at
    least 10 minutes before the last one picked, back to 60 minutes before the newest, at most five
    in all, the newest included (`protocol.json` `v5.radar.loop`). A picture the dish missed is a
@@ -1277,9 +1294,103 @@ packet, and its `taken` says which picture it is. The bot:
 
 The `HHMM` groups are four digits each, at most five, newest first, and as many as keep the
 request inside its 40 bytes (section 11). `>radar 30.270,-97.740 loop` is 26 bytes, so two always
-fit; a held picture left off the list is only sent again. The hour is needed as well as the
-minute: at 15-minute steps the newest picture and the one an hour before it end in the same two
-digits.
+fit; a held picture left off the list is only sent again. With `z-1`, write the middle of the tile
+(13.6): `>radar 21.5,-158.5 z-1 loop` is 27 bytes and has room for two, `>radar 30,-98 z-1 loop` for
+three. The hour is needed as well as the minute: at 15-minute steps the newest picture and the one
+an hour before it end in the same two digits.
+
+### 13.6 Radar fine (type 14)
+
+A tile of 1 degree on each side, 32 × 32 cells of 1/32 of a degree, about 3.5 km north to south. In
+requests and in this document it is zoom −1. A bot sends it only in answer to `z-1` (section 14.2),
+never on the schedule, and says in its Coverage that it can (`abilities` bit 0, section 10). A client
+sends `z-1` only to a bot that has said so (section 19.6).
+
+Everything 13.1 to 13.5 say of cells, levels, the quadtree, simplifying, `taken`, limits and loops
+holds for it too, except where this section says otherwise.
+
+**The packet.** Flags nibble as in type 11: bit 0 = coarse, bit 1 = partial, bits 2 and 3 the data
+source.
+
+| Offset | Size | Field | Meaning |
+|---|---|---|---|
+| 4 | 4 | `taken` | u32 Unix minutes, as in type 11 |
+| 8 | 1 | `south` | i8, the tile's southern edge in whole degrees, rounded **down** |
+| 9 | 2 | `west` | i16, the tile's western edge in whole degrees, rounded **down** |
+| 11 | 1 | `shape` | Bit 0: add 0.5 to `south`. Bit 1: add 0.5 to `west`. Bits 2-6: `product`, 0 to 31, the list of type 11. Bit 7: 0, reserved |
+| 12 | 4 | `bounds` | Only when the partial flag is set, as in type 11 |
+| 12 or 16 | 1 to 145 | `cells` | The quadtree of 13.2: up to 145 bytes, or 141 after `bounds`. The root is `node(32)`, or `node(16)` in a coarse tile |
+
+**The edges** are multiples of half a degree:
+
+```
+encode   half = south * 2   byte 8 = half >> 1       bit 0 of shape = half & 1
+         half = west * 2    bytes 9-10 = half >> 1   bit 1 of shape = half & 1
+decode   south = i8(byte 8) + 0.5 * (shape & 1)
+         west = i16(bytes 9-10) + 0.5 * ((shape >> 1) & 1)
+         product = (shape >> 2) & 31
+```
+
+`>>` is the arithmetic shift, so −1 becomes −1. The half is always **added**, in the west too: 97.5° W
+is `west` −98 with bit 1 set, and 158.5° W is −159 with bit 1 set.
+
+`radar_fine_dry` (Appendix A) is the tile with its corner at 21.0, −158.5, from the Hawaii picture,
+with nothing on it, 13 bytes:
+
+```
+2E 7A 4C E4 0A 35 C7 01 15 61 FF 32 00
+```
+
+**What to reject.**
+
+- **Ignore a packet with bit 7 of `shape` set, as a message of an unknown type** (section 2.5). Look
+  at the bit first, before the checks below. The packet is not an undecodable one: its number still
+  counts (section 17.2), and nothing is stored or drawn.
+- Reject a packet whose `south`, with its half, is under −90 or over 89, or whose `west`, with its
+  half, is under −180 or over 179.
+- Reject a packet of fewer than 13 bytes, or 17 when partial, and one whose bounds or tree are broken
+  by the rules of 13.2.
+- Accept bytes after the tree, and a `product` you do not know.
+- An encoder never sets bit 7, and refuses an edge that is no multiple of half a degree.
+
+A bot sends neither coarse nor partial tiles of this type; a client decodes both.
+
+**The lattice** is that of 13.1 with `step` 0.5, so these tiles overlap by half as well:
+
+```
+centre = floor(value / 0.5 + 0.5) * 0.5        edge = centre - 0.5
+```
+
+A tie goes up. The cells are those of 13.1 with `span` 1.
+
+| Coordinate | Centre | 1 degree tile (south, west) | Zoom 0 tile of the same coordinate |
+|---|---|---|---|
+| Austin 30.2672, −97.7431 | 30.5, −97.5 | 30.0, −98.0 | 29, −99 |
+| Denver 39.74, −104.99 | 39.5, −105.0 | 39.0, −105.5 | 39, −106 |
+| A tie: 30.25, −97.75 | 30.5, −97.5 | 30.0, −98.0 | 29, −99 |
+| The middle of Austin's tile: 30.5, −97.5 | 30.5, −97.5 | 30.0, −98.0 | 30, −98 |
+
+A 1 degree tile lies wholly inside the zoom 0 tile **of the same coordinate**. Its middle gives the
+same 1 degree tile but can give another zoom 0 tile than the place does, as Austin's shows, so work
+out the zoom 0 tile from the coordinate the request carries.
+
+**Which pictures serve.** A 1 degree tile is cut only from a picture that is calibrated, has at least
+**30 pixels to a degree** of longitude, holds the **whole** tile and is at most **60 minutes** old by
+`taken`. These are the regional pictures of the contiguous states, products 1 to 10, with Hawaii (12)
+and Puerto Rico (13). The United States (0) and Alaska (11) pictures are too coarse, and Guam (14) is
+not calibrated. When two pictures serve, the one with more pixels to a degree is used, and when that
+one is too old the next.
+
+**The answer to `z-1`** is the first of these the bot has:
+
+1. The 1 degree tile.
+2. **The zoom 0 tile of the same coordinate**, as for the request without `z-1`: type 11, from the
+   national picture or partial if need be. A client must take it as the answer to its request.
+3. Not available `x`, reason 0.
+
+The 5-minute window (13.4) is that of the tile sent, so reason 4 can mean that the 1 degree tile went
+out in the last 5 minutes, or that there is none and the zoom 0 tile did. A bot that does not know
+`z-1`, or whose operator has turned it off, reads it as part of the place and answers reason 1.
 
 ## 14. Requests
 
@@ -1339,6 +1450,7 @@ Where the table says **Text**, a Request with flags bit 0 set (section 11) gets 
 | `>radar 30.270,-97.740 z2` | The same at zoom 2 | `x` 1 a zoom past 3 |
 | `>radar round rock tx`, `>radar 78701 z1` | A place or ZIP the bot resolves, as `>f` does | `x` 1 unknown place |
 | `>radar 30.270,-97.740 loop`, `>radar 30.270,-97.740 z1 loop 2353 2338` | The last hour of the tile (13.5) | `x` 0, 2, 4 |
+| `>radar 30.5,-97.5 z-1`, `>radar 30.5,-97.5 z-1 loop 2353 2338` | The 1 degree tile (13.6), or the zoom 0 tile where no picture is fine enough. Only to a bot whose Coverage says it can (section 10). With `loop`: the last hour of the 1 degree tile, or that one zoom 0 tile | `x` 0, 1 from a bot that does not know it, 2, 4 |
 | `>sat` | The bot's satellite receiver, one line of Text subject 8 (below) | `s` |
 | `>cov` | Coverage (section 10). It describes the bot, so coverage never filters it | `c` 0 no centre and no zone |
 
@@ -1379,9 +1491,10 @@ bot, not the weather, so its data source is 0.
 - **`>radar`** reads its argument from the end. First `loop` and up to five four-digit `HHMM`
   groups: a group whose hour is over 23 or minute over 59 is skipped, and a token after `loop` that
   is not four digits, or a sixth group, makes `loop` part of the place (`>radar loop tx` is Loop,
-  Texas). Then a last token `z0` to `z3` is
-  the zoom; `z4` to `z9` is refused reason 1, and anything else is part of the place, so
-  `>radar zion il` is a town. What remains is the place; nothing is the bot's home.
+  Texas). Then a last token `z-1` to `z3` is
+  the zoom; `z4` to `z9` is refused reason 1, and anything else, `z-2` too, is part of the place, so
+  `>radar zion il` is a town. What remains is the place; nothing is the bot's home. A coordinate can
+  have any number of decimals, or none: `30.5,-97.5` and `30,-98` are coordinates.
 - **`>wmap`** splits its argument at spaces and commas. `all` anywhere is the advisories level, as a
   whole token (`ALLA` is four letters: Alabama and Louisiana). The rest are two-letter codes from
   `index.json` `states`, run together or apart, at most 15; an odd-length token, an unknown code or
@@ -1469,14 +1582,14 @@ requests only.
   skipped (7.5 minutes with a 30-minute interval).
 - **Radar.** The operator sets a distance from the home point (the coverage radius unless they
   change it) and what counts: any precipitation, moderate and heavier, or heavy only. The tile is
-  the narrowest one on the lattice (13.1) that holds the whole circle, one packet per picture. The
-  bot looks for a new picture every minute and judges each picture once: precipitation at or above
-  the level in a cell within the distance sends it, at most one picture per 15, 30 or 60 minutes
-  as the operator chooses. That interval is between the times the pictures were taken, and a picture
-  up to 5 minutes short of it counts, because they are not taken at even intervals; two broadcasts
-  can be closer together than the interval when a picture reaches the bot late. A tile sent as an
-  answer in the last 5 minutes is not sent again, and a broadcast tile starts the same 5 minutes for
-  `>radar` (13.4).
+  the narrowest one on the lattice (13.1) that holds the whole circle, always type 11, one packet per
+  picture. The bot looks for a new picture every minute and judges each picture once: precipitation
+  at or above the level in a cell within the distance sends it, at most one picture per 15, 30 or 60
+  minutes as the operator chooses. That interval is between the times the pictures were taken, and a
+  picture up to 5 minutes short of it counts, because they are not taken at even intervals; two
+  broadcasts can be closer together than the interval when a picture reaches the bot late. A tile
+  sent as an answer in the last 5 minutes is not sent again, and a broadcast tile starts the same 5
+  minutes for `>radar` (13.4).
 
 - **A ceiling on the schedule.** A bot sends at most 120 scheduled packets an hour (by default). New,
   changed and repeated tornado, severe thunderstorm, flash flood and extreme wind warnings always
@@ -1499,7 +1612,7 @@ of it the two optional polygon files.
 
 | File | Size | Contents | Used for |
 |---|---|---|---|
-| `protocol.json` | 21 KB | Under **`v5`**: the message types, flags, data source values, text subjects, Not-available reasons, warning tag values, limits, record sizes, sentinels, the `radar` block (grid, zooms, levels, loop limits, the fifteen products and their names, in wire order) and the `packed_text` block (the code tables, with each file's SHA-256). At the top level: `version`, `events` (`"TO.W"` → its `event` byte), `event_names` (`short`, `long`), `event_severity_from_significance`, `sky_codes` and `index_file`. The other top-level tables (`messages`, `data_types`, `text_subjects`, `not_available_reasons` and the rest) are not MeshWX v5 and have other numbers: never use them | Every decode |
+| `protocol.json` | 23 KB | Under **`v5`**: the message types, flags, data source values, text subjects, Not-available reasons, warning tag values, `coverage_abilities` (the bits of a Coverage's `abilities`), limits, record sizes, sentinels, the `radar` block (grid, zooms, levels, loop limits, the fifteen products and their names, in wire order, and `fine`, the numbers of type 14) and the `packed_text` block (the code tables, with each file's SHA-256). At the top level: `version`, `events` (`"TO.W"` → its `event` byte), `event_names` (`short`, `long`), `event_severity_from_significance`, `sky_codes` and `index_file`. The other top-level tables (`messages`, `data_types`, `text_subjects`, `not_available_reasons` and the rest) are not MeshWX v5 and have other numbers: never use them | Every decode |
 | `index.json` | 17 KB | `offices`: the `office` byte, the 125 WFOs in alphabetical order, then `NHC` (125, National Hurricane Center) and `WNS` (126, Storm Prediction Center). `stations`: the `station` u16, an ICAO list. `states`: the `state` index, state and territory codes | Warnings, digests, observations, coverage, sweeps |
 | `stations.json` | 184 KB | ICAO → name, state, lat, lon | Station search, labels, map pins |
 | `pfm_points.json` | 108 KB | `version` and `points`: `[name, office, lat, lon, zone]`, the list position being the `point` u16. Built from one day's products, so it is not the whole truth about what a bot can forecast: with no point near a place, ask `>f <lat>,<lon>` rather than deciding there is no forecast | Forecast labels, "forecast here" |
@@ -1561,7 +1674,7 @@ Estancias de Florida, Fond du Lac), except as the first word (De Queen, Del Rio)
 
 ### 16.3 Versions
 
-The files that carry a `version` are at: `protocol.json` 19, `index.json` 2, `pfm_points.json` 2,
+The files that carry a `version` are at: `protocol.json` 20, `index.json` 2, `pfm_points.json` 2,
 `zips.json` 1. A version goes up when the protocol or the file's contents change in a way a client
 reads.
 
@@ -1759,10 +1872,10 @@ Warning's issue time) except a Warning's expiry and its start. So a client does 
 more than **15 minutes** ahead of its own clock; the 15 minutes absorb clocks that disagree, and
 nothing honest is further ahead.
 
-- **A Digest, Observations, Forecast, Area sweep or Radar** stamped that far ahead is dropped whole.
-  Kept, it would stand as the newest of its kind over everything real until the clock caught up: a
-  digest stamped far ahead with no entries would end every warning a phone holds and then make
-  every real digest look older.
+- **A Digest, Observations, Forecast, Area sweep, Radar or Radar fine** stamped that far ahead is
+  dropped whole. Kept, it would stand as the newest of its kind over everything real until the clock
+  caught up: a digest stamped far ahead with no entries would end every warning a phone holds and
+  then make every real digest look older.
 - **A Warning** whose issue time is that far ahead is kept, without the issue time and the start
   that rides on it. Dropping it would lose a warning; dropping the time loses one line.
 - **An expiry** is believed at most **14 days** past the moment the phone heard the warning, or
@@ -1795,6 +1908,8 @@ State saved before a client applied these rules is cleaned the same way when it 
   your own whenever it holds the place, which is what the fixed lattice is for. To show a place,
   take the newest picture (by 15-minute step), then the narrowest zoom, fine before coarse; a
   partial tile counts only when its `bounds` reach the place.
+- **1 degree tiles** (type 14) are kept by the same key, with zoom −1 and the half degrees in `south`
+  and `west`. A client that does not show them ignores the type.
 
 ### 17.8 The alert count
 
@@ -2119,11 +2234,12 @@ shares, in exactly the weather that loads it most.
 - **Use what others asked for.** Every answer is on the channel. Do not send a request the bot
   answered live in the last **5 minutes**, whoever asked: an alert list, readings, a forecast for a
   bundled point, a sweep of the same states, a Coverage statement, or the newest radar picture of
-  the same tile; and a Text or Packed text reply only when it answered your own request. Always send
-  `>part`, radar loops and every `>f` other than `>f <index>`. Send `>d`, `>w`, `>w <area>` and
-  `>w <identity>` anyway while a missing number is unexplained, an "unknown before this" stands (17.2)
-  or the count shows a lost alert (17.8), and `>d`, `>w` and `>w <area>` while the Digest names a
-  warning that still counts as missed or an upgrade's replacement has not arrived (17.3).
+  the same tile (`>radar … z-1` counts as a request for its own 1 degree tile); and a Text or Packed
+  text reply only when it answered your own request. Always send `>part`, radar loops and every `>f`
+  other than `>f <index>`. Send `>d`, `>w`, `>w <area>` and `>w <identity>` anyway while a missing
+  number is unexplained, an "unknown before this" stands (17.2) or the count shows a lost alert
+  (17.8), and `>d`, `>w` and `>w <area>` while the Digest names a warning that still counts as
+  missed or an upgrade's replacement has not arrived (17.3).
 - **Ask only for what is stale.** The reference clients refresh readings older than 70 minutes, a
   forecast older than 12 hours, and the alert list when the newest Digest is older than 3 hours 15
   minutes (or there is none). They ask `>w <zone>` or `>w <county>` for a place outside the bot's
@@ -2188,8 +2304,9 @@ settle requests too (17.1); copies settle nothing.
   words, as a Text is. One chunk settles the request, unless it names a table you do not have
   (19.5). Any app may show and keep a reply it can read, whoever asked.
 - A sweep is settled by its first packet from the bot asked; a radar request by a tile for the
-  coordinate asked, from any bot; a loop by its first picture; `>part` by any packet it named, from
-  the bot asked.
+  coordinate asked, from any bot; a `z-1` request also by the zoom 0 tile for that coordinate, from
+  the bot asked (13.6); a loop by its first picture, by the same rule; `>part` by any packet it named,
+  from the bot asked.
 
 ### 19.4 Alert maps
 
@@ -2223,11 +2340,27 @@ update. Ignore a chunk with an unknown table that is not yours.
 
 One packet, and a new picture exists only every 15 minutes. Ask when a person asks, and use any tile
 you hear that holds the place on screen, including those a bot broadcasts while there is
-precipitation near it (section 15). Send the coordinate with three decimals, and leave out
-`z0`. A refusal inside 5 minutes of the same picture going out costs the mesh a packet too, so tell
-the person when the picture they hold was taken instead of inviting a refresh. A loop is up to five
-packets: offer it on its own control, send the pictures you already hold after `loop` (UTC `HHMM`,
-newest first, as many as fit in 40 bytes), and play an hour you already hold without asking.
+precipitation near it (section 15). Send the coordinate with three decimals, or the middle of the
+tile, which is shorter, and leave out `z0`. A refusal inside 5 minutes of the same picture going out
+costs the mesh a packet too, so tell the person when the picture they hold was taken instead of
+inviting a refresh. A loop is up to five packets: offer it on its own control, send the pictures you
+already hold after `loop` (UTC `HHMM`, newest first, as many as fit in 40 bytes), and play an hour
+you already hold without asking.
+
+**When to send `z-1`** (section 13.6).
+
+- Only to a bot whose newest Coverage announces it (`abilities` bit 0, section 10), the second bot of
+  20.2 included. Ask any other bot for the zoom 0 tile.
+- After Not available `x` with reason 1 to a `z-1` request, do not send `z-1` to that bot again until
+  a Coverage announces it anew. Reason 1 there says the bot does not know the size, not that it does
+  not know the place.
+- Send the middle of the tile, which is always a multiple of half a degree: one decimal for a half,
+  none for a whole number, `>radar 30.5,-97.5 z-1`, `>radar 39.5,-105 z-1`.
+- Only when the person looks closely. A 1 degree tile covers a quarter of the ground of a zoom 0 tile
+  for the same one packet, and serves fewer of the people who hear it. The reference app asks for it
+  when the view is at most about 0.8 of the tile.
+- When the zoom 0 tile comes instead, take it as the answer, and do not ask for that 1 degree tile
+  again at once. The reference app waits 15 minutes.
 
 ### 19.7 Forecasts
 
@@ -2428,9 +2561,10 @@ channel of its operator's choosing. They are for people, not for clients, and ne
 
 1. Add `#meshwx` to the radio; confirm companion firmware 1.15 or newer (section 1.1).
 2. Decode `GRP_DATA` with `data_type` 0xFF10 on the `#meshwx` slot, up to 165 bytes; ignore
-   unknown types and flag bits, read lists by their counts, ignore trailing bytes (2.5). Read the
-   alert count of a Digest and of Observations by length (section 5), compare two counts by position and
-   within 6 hours, and draw nothing from them beyond 17.8. Pass every test vector (Appendix A).
+   unknown types and flag bits, read lists by their counts, ignore trailing bytes (2.5), and take a
+   type 14 with bit 7 of `shape` set as an unknown type (13.6). Read the alert count of a Digest and
+   of Observations by length (section 5), compare two counts by position and within 6 hours, and
+   draw nothing from them beyond 17.8. Pass every test vector (Appendix A).
 3. Drop other phones' Requests; keep state per bot; drop copies by `seq` and content; keep which numbers
    are missing, end each only by the rules of 17.2, 17.4 and 17.8, and let the person ask for the Digest.
    No all-clear while any is unexplained (18.8).
@@ -2443,7 +2577,8 @@ channel of its operator's choosing. They are for people, not for clients, and ne
    up to 12 hours (18.3). Times more than 15 minutes ahead refused, expiries clamped to 14 days
    (17.5).
 7. Take a bot's area from its Coverage statement; read a cut list as incomplete, never as a denial,
-   and `n` = 0, `k` = 0 as unknown (section 10, 20.2).
+   and `n` = 0, `k` = 0 as unknown (section 10, 20.2). Read `abilities` when the byte is there, and
+   take its absence as none.
 8. Requests as datagrams naming one bot; 5 seconds apart; one resend after 10 seconds under the next
    `seq`; DM only when the radio cannot send datagrams (19.2). Use what others asked for in the
    last 5 minutes (19.1).
@@ -2458,7 +2593,8 @@ channel of its operator's choosing. They are for people, not for clients, and ne
 12. Radar: compute tiles with `floor(x / step + 0.5)`; decode the quadtree most significant bit
     first; read `bounds` before reading a 0 as dry; show `taken` with every tile; keep tiles by
     `(south, west, zoom, taken)` and pool them across bots; pair a `>radar` refusal by the letter
-    `x` (section 13, 17.7, 18.4).
+    `x`; send `z-1` only to a bot that announces it, and take a zoom 0 tile from it as the answer
+    (section 13, 17.7, 18.4, 19.6).
 13. Forecasts: the nearest bundled point within 115 km, else `>f <lat>,<lon>` (19.7).
 14. Several bots: chat adverts only; name bots with their id; choose by liveness, coverage and the
     person's pick; one bot's Cancel ends another's copy only on evidence; at most 16 bot states
@@ -2492,7 +2628,8 @@ and dewpoint; `forecast_seven_days` has `first` 0 for an evening issue time; the
 
 Every decoded message has `seq`, `bot`, `type` (the high nibble), `name` (`warning`, `cancel`,
 `digest`, `observations`, `forecast`, `text`, `not_available`, `coverage`, `request`,
-`area_sweep`, `radar`, `packed_text`) and `flags` (the whole low nibble, source bits included), and `source`
+`area_sweep`, `radar`, `packed_text`, `radar_fine`) and `flags` (the whole low nibble, source bits
+included), and `source`
 (the data source, 2.3) for every type but Cancel, Not available, Coverage and Request. A sentinel
 decodes as `null`, except `gust` 0 and `feels` 0, which stay 0. Times in Unix minutes get a `_min`
 suffix. Coordinates are degrees rounded to 4 decimals. A compass nibble decodes as `wind_dir_deg`
@@ -2509,10 +2646,11 @@ NW, NNW. A flag bit decodes as a boolean named after it.
 | Text | as on the wire, flags bit 0 → `cut` |
 | Packed text | as on the wire, flags bit 0 → `cut`; the body → `text`, or `null` when the decoder has no such table |
 | Not available | `request` → `request` (the letter) and `request_code` (its byte) |
-| Coverage | `radius` → `radius_km`; runs → `areas`; flags → `zones_cut`, `offices_cut` |
+| Coverage | `radius` → `radius_km`; runs → `areas`; flags → `zones_cut`, `offices_cut`; `abilities`, no key when not sent |
 | Request | `sender` → lower-case hex; `ts` stays Unix seconds; reads Packed text is `flags` 1 |
 | Area sweep | `built` → `built_min`; `total` → `total` (masked) and `scoped`; entries `{event, state, county, start, run}`; scope entries are lifted out of `entries` into `scope`, a list of state indices; flags → `cut`, `advisories` |
 | Radar | `taken` → `taken_min`; `shape` → `zoom`, `product`; `bounds` → `[row0, row1, col0, col1]`; the cells → `size` (32 or 16) and `rows`, one string of level digits per row, north row first; flags → `coarse`, `partial` |
+| Radar fine | As Radar, with `zoom` −1 and with the half degree in `south` and `west`, which can end in .5. With bit 7 of `shape` set: the header alone, with `type` 14 and `name` `unknown` |
 
 ### A.2 The vectors
 
@@ -2554,3 +2692,14 @@ NW, NNW. A flag bit decodes as a boolean named after it.
 | `digest_empty_alerts_sent` | Digest | 11 | No entries: the byte at offset 10 is the count, 255 |
 | `observations_three_stations_alerts_sent` | Observations | 43 | Without ages the count, 128, follows the stations |
 | `observations_three_stations_ages_alerts_sent` | Observations | 45 | With ages it follows them; the count is 0, which is not a missing one |
+| `radar_fine_tile` | Radar fine | 100 | A real tile: both half degrees set, all four levels, cut from the Southern Plains picture |
+| `radar_fine_austin` | Radar fine | 41 | A real tile with whole-degree edges, 30.0, −98.0 |
+| `radar_fine_coarse_partial` | Radar fine | 26 | The coarse and partial flags, with `bounds`; the half degree in the south only |
+| `radar_fine_dry` | Radar fine | 13 | Nothing on it: one byte of cells. The half degree in the west only |
+| `radar_fine_range` | Radar fine | 23 | The ends of the ranges: `west` 179, `product` 31, `seq` 255; `south` −0.5, which is −1 with the half added |
+| `coverage_wx_aus_abilities` | Coverage | 40 | `coverage_wx_aus` with the `abilities` byte |
+| `request_radar_fine` | Request | 35 | `>radar 30.5,-97.5 z-1` |
+| `request_radar_fine_loop` | Request | 50 | `>radar 30.5,-97.5 z-1 loop` with two pictures held |
+
+`radar_fine_coarse_partial` and `radar_fine_range` are nothing a bot sends: a bot sets neither the
+coarse nor the partial flag of type 14, and product 31 is not in the list. Decode them as they are.

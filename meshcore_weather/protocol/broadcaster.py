@@ -194,7 +194,7 @@ class AppResponder:
         # (south, west, zoom, taken_min) -> when that radar tile last went on
         # air, as an answer or as the scheduled radar broadcast: one dict, the
         # scheduler's.
-        self._last_radar: dict[tuple[int, int, int, int], float] = self._scheduler.radar_on_air
+        self._last_radar: dict[tuple[float, float, int, int], float] = self._scheduler.radar_on_air
         # packet bytes -> (tile, picture, frame), from the thread that cut the
         # tile to the coroutine that sends it, for the audit line (radar/audit.py).
         self._radar_cut: dict[bytes, tuple] = {}
@@ -310,7 +310,7 @@ class AppResponder:
             # Every tile the radio took starts its own five minutes: a loop's
             # frames are pictures everyone listening now holds.
             for msg in msgs[:n]:
-                if msg[3] >> 4 != v5.TYPE_RADAR:
+                if msg[3] >> 4 not in (v5.TYPE_RADAR, v5.TYPE_RADAR_FINE):
                     continue
                 self._stamp_radar(v5.decode(msg), now)
                 cut = self._radar_cut.pop(msg, None)
@@ -370,7 +370,7 @@ class AppResponder:
     # -- radar (spec 13) --
 
     @staticmethod
-    def _radar_key(radar: dict) -> tuple[int, int, int, int]:
+    def _radar_key(radar: dict) -> tuple[float, float, int, int]:
         return radar["south"], radar["west"], radar["zoom"], radar["taken_min"]
 
     def _stamp_radar(self, radar: dict, now: float) -> None:
@@ -395,7 +395,12 @@ class AppResponder:
         the app's resend (`again`), or a loop that lists the ones it holds.
         A list has room for two times beside a coordinate, so an older picture
         left off it may be held or lost; it is sent, because a lost one could
-        not be had otherwise."""
+        not be had otherwise.
+
+        `z-1` asks for the 1 degree tile (spec 13.6). Where no picture is fine
+        enough the answer is the 2 degree tile of the same coordinate, one
+        picture also for a loop: the app's list names pictures of another
+        tile, so it plays no part and the window holds."""
         from meshcore_weather.radar import audit, service as radar_service
         radar = radar_service.shared()
         if not radar.available:
@@ -418,11 +423,19 @@ class AppResponder:
         if lat is None or lon is None:
             return [b.not_available(seq.next(), bot, "radar", v5.REASON_UNKNOWN_LOCATION)]
         lat, lon = float(lat), float(lon)
-        if held is None:
-            found = radar.tile_for(lat, lon, zoom)
-            frames = [found] if found is not None else []
-        else:
-            frames = radar.loop_for(lat, lon, zoom)
+        fine = zoom == v5.RADAR_FINE_ZOOM
+        if fine and not settings.radar_fine:
+            return [b.not_available(seq.next(), bot, "radar", v5.REASON_UNKNOWN_LOCATION)]
+
+        def one(z: int) -> list:
+            found = radar.tile_for(lat, lon, z)
+            return [found] if found is not None else []
+
+        frames = radar.loop_for(lat, lon, zoom) if held is not None else one(zoom)
+        if fine and not frames:
+            frames, held = one(0), None
+            if frames:
+                logger.info("Radar: no picture for 1 degree at %s,%s; the 2 degree tile instead", lat, lon)
         if not frames:
             return [b.not_available(seq.next(), bot, "radar", v5.REASON_NO_DATA)]
         msgs, skipped = [], False
@@ -440,7 +453,7 @@ class AppResponder:
                 continue
             msg = b.radar_message(seq.next(), bot, tile, picture, frame)
             self._radar_cut[msg] = (tile, picture, frame)
-            logger.info("Radar tile %d,%d z%d from %s taken %s: %d wet cells, %d B%s",
+            logger.info("Radar tile %g,%g z%d from %s taken %s: %d wet cells, %d B%s",
                         tile.south, tile.west, tile.zoom, frame.id, picture.taken.strftime("%H:%MZ"),
                         tile.wet, len(msg), " (simplified)" if audit.simplified(tile, msg) else "")
             msgs.append(msg)
@@ -517,7 +530,9 @@ class AppResponder:
         # `>cov` describes the bot itself, not a place, so coverage never
         # filters it and the answer is always one packet (spec 10).
         if cmd == "cov":
-            msg = b.coverage_message(seq.next(), bot, self.coverage, ctx.home, ctx.radius_km)
+            from meshcore_weather.radar import service as radar_service
+            msg = b.coverage_message(seq.next(), bot, self.coverage, ctx.home, ctx.radius_km,
+                                     abilities=radar_service.shared().abilities())
             return [msg] if msg else []
 
         if cmd == "w":

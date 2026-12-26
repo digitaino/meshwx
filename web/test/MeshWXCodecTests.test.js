@@ -74,20 +74,20 @@ describe('MeshWX codec', () => {
   });
 
   test('unknownTypeKeepsTheHeaderAndDropsTheBody', () => {
-    // Nibble 14 is in the third-party experimental range (spec §2.2): the bot never sends it, so
+    // Nibble 15 is in the third-party experimental range (spec §2.2): the bot never sends it, so
     // it must be ignored — but `(bot, seq)` tracking still needs it, which is why this is a
     // decode, not an error. (Nibble 12 is free again too: revision 13's detail tile was removed
     // before release, and `radarDetailIsAnUnknownTypeAgain` pins it.)
-    const message = decode(bytes(0x05, 0x7a, 0x4c, 0xe3, 0xaa, 0xbb));
+    const message = decode(bytes(0x05, 0x7a, 0x4c, 0xf3, 0xaa, 0xbb));
     assert.equal(message.seq, 5);
-    assert.equal(message.type, 14);
+    assert.equal(message.type, 15);
     assert.equal(message.name, 'unknown');
     assert.equal(message.flags, 3);
-    assert.deepStrictEqual(message, { seq: 5, bot: 19578, type: 14, name: 'unknown', flags: 3 });
+    assert.deepStrictEqual(message, { seq: 5, bot: 19578, type: 15, name: 'unknown', flags: 3 });
   });
 
   test('unknownTypeHasNoEncoding', () => {
-    const message = decode(bytes(0x05, 0x7a, 0x4c, 0xe3));
+    const message = decode(bytes(0x05, 0x7a, 0x4c, 0xf3));
     assert.throws(() => encode(message), encodeError('outOfRange'));
   });
 
@@ -1046,6 +1046,32 @@ describe('MeshWX codec', () => {
       officeIndices: [],
       areas: thirtyOne,
     }), encodeError('badCount'));
+  });
+
+  /** Spec §10: one byte after the last run. Absent is no key, 0 is a value, more is ignored. */
+  test('theAbilitiesByteIsReadWhenItIsThere', () => {
+    const fields = {
+      seq: 1,
+      bot: 19578,
+      latitude: 30.2672,
+      longitude: -97.7431,
+      radiusKilometres: 120,
+      stationCap: 13,
+      officeIndices: [35],
+      areas: [{ state: 42, county: false, start: 155, run: 6 }],
+    };
+    const without = MeshWXEncoder.coverage(fields);
+    const plain = decode(without);
+    assert.ok(!('abilities' in plain));
+
+    const withByte = MeshWXEncoder.coverage({ ...fields, abilities: MeshWXWire.coverageAbilityRadarFine });
+    assert.deepStrictEqual(withByte, bytes([...without], [0x01]));
+    assert.deepStrictEqual(decode(withByte), { ...plain, abilities: 1 });
+    assert.deepStrictEqual(encode(decode(withByte)), withByte);
+
+    assert.equal(decode(bytes([...without], [0x00])).abilities, 0);
+    assert.deepStrictEqual(decode(bytes([...without], [0x01, 0xaa, 0xbb])), { ...plain, abilities: 1 });
+    assert.throws(() => MeshWXEncoder.coverage({ ...fields, abilities: 256 }), encodeError('outOfRange'));
   });
 
   /** Spec §10: the two caps are chosen so a full list never costs the other one. */

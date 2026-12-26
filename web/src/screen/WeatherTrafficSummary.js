@@ -141,6 +141,12 @@ export const WeatherTrafficSummary = Object.freeze({
           title: t('weather.radar.request.title'),
           detail: join(radarWidthName(message.zoom), wetCellCount(MeshWXRadar.wetCells(message))),
         }
+      case 'radar_fine':
+        // A tile of 1 degree: no word on screen names that width, so the row has the cells alone.
+        return {
+          title: t('weather.radar.request.title'),
+          detail: wetCellCount(MeshWXRadar.wetCells(message)),
+        }
       default:
         return { title: t('weather.traffic.title.unreadable'), detail: hexType(entry.dataType) }
     }

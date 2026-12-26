@@ -136,6 +136,13 @@ test('a sentence iOS drops stays with the web client while something asks for it
   assert.ok(Object.values(second.report).every((list) => list.length === 0))
 })
 
+test('the button for the last hour of radar has the web client’s own words', () => {
+  assert.ok(isAsked(scan, 'weather.radar.loop.askWeb'))
+  assert.ok(!scan.literals.has('weather.radar.loop.ask'))
+  assert.equal(english['weather.radar.loop.askWeb'], 'Ask for the last hour')
+  for (const locale of LOCALES) assert.ok(file(`web.weather.${locale}.json`)['weather.radar.loop.askWeb'], locale)
+})
+
 test('an entry of the web’s own is never changed, whatever iOS does', () => {
   const kept = { 'weather.a': 'The web wording', 'weather.b': 'Nothing asks' }
   const { kept: after, report } = regenerate({

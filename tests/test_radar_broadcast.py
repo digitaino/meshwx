@@ -182,6 +182,16 @@ def _pictures(monkeypatch, sched, arrivals):
     return clock
 
 
+async def test_a_push_over_a_small_area_is_a_whole_degree_tile(monkeypatch, tmp_path):
+    """The schedule never sends the 1 degree tile, however small the circle."""
+    from meshcore_weather.config import settings
+    monkeypatch.setattr(settings, "radar_fine", True)
+    sched, sent = _scheduler(monkeypatch, tmp_path)
+    sched.current_config().upsert_job(_job(within_km=10))
+    assert await sched._run(sched.current_config().get_job("radar"), sched.context()) == 1
+    assert sent[0][3] >> 4 == v5.TYPE_RADAR and v5.decode(sent[0])["zoom"] == 0
+
+
 async def _radar_run(monkeypatch, sched, sent, arrivals, minutes, **job):
     """(taken, sent) minutes from T0 of every picture the job puts on the air."""
     clock = _pictures(monkeypatch, sched, arrivals)

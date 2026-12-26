@@ -124,6 +124,7 @@
 //   areas                         → areas          [MeshWXAreaRun shape, …]
 //   areasCut                      → zones_cut
 //   officesCut                    → offices_cut
+//   abilities                     → abilities      no key when the packet ends at the last run
 //
 // Type 9, MeshWXRequest (spec §11) — no `source`:
 //   seq                           → seq
@@ -165,6 +166,9 @@
 //   cells                         → rows           `size` strings of the digits 0-3, north row
 //                                                  first, west column first. A cell outside
 //                                                  `bounds` is 0 and means UNKNOWN, not dry.
+//
+// Type 14, `radar_fine` (spec §13): the keys of type 11, with `zoom` -1 and `south` and `west`
+// that can end in .5.
 //
 // ============================================================================
 

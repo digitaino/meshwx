@@ -259,5 +259,10 @@ Where the web client does something the iOS app does not, by decision:
   button), and the radio row at the foot of a place page is orange from the first second. The web has
   no alerts row on Now, no Map title, no Tools card and no status on the radio's page.
   `weather.radio.missedDetail` is in the string files and unused.
+- **The 1 degree radar tile is not ported.** Type 14 is decoded and shown as a row of the traffic
+  list; it is not stored, drawn or asked for. The radar screens here pick the smallest square first,
+  so a stored one would take over the place card with a quarter of its ground.
+- **The button for the last hour of radar** says "Ask for the last hour" (`weather.radar.loop.askWeb`),
+  like the other buttons of this radar screen. The app's button is `weather.radar.loop.ask`.
 - **The debug log.** What Swift writes to its logger (`WeatherNumberingLog`), `WeatherService` hands
   to its `log` option, which `src/app/main.js` sends to the console and the dev server.

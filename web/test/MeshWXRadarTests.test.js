@@ -21,7 +21,9 @@ import {
   bytesToHex,
   decode,
   encode,
+  hexToBytes,
 } from '../src/meshwx/index.js';
+import { vector } from './helpers/meshwx-vectors.js';
 
 const BOT = 0x4c7a;
 /** 2026-09-20 23:38 UTC, the minute printed on the fixture pictures. */
@@ -343,7 +345,7 @@ describe('MeshWXRadar codec', () => {
 
   test('theEncoderRefusesWhatTheWireCannotCarry', () => {
     assert.throws(() => tile({ zoom: 4 }), MeshWXEncodeError);
-    // Zoom −1 was the detail level of revision 13's first draft, removed before release.
+    // Zoom −1 is a type of its own, `radarFine`, and never a type 11 packet.
     assert.throws(() => tile({ zoom: -1 }), MeshWXEncodeError);
     assert.throws(() => tile({ product: 64 }), MeshWXEncodeError);
     assert.throws(() => tile({ west: 180 }), MeshWXEncodeError);
@@ -393,7 +395,7 @@ describe('MeshWXRadar codec', () => {
 
   /**
    * Revision 13 as amended: the detail tile (type 12) was built, tried and removed before any
-   * release, and type 12 is free again. A packet of that type is an unknown type like 13 to 15:
+   * release, and type 12 is free again. A packet of that type is an unknown type like 15:
    * its header is kept for `(bot, seq)` and its body is never read as a picture.
    */
   test('radarDetailIsAnUnknownTypeAgain', () => {
@@ -401,5 +403,104 @@ describe('MeshWXRadar codec', () => {
     const data = Uint8Array.from(tile({ cells: [[3, 4, 2]], source: 1 }));
     data[3] = (12 << 4) | (data[3] & 0x0f);
     assert.deepStrictEqual(decode(data), { seq: 1, bot: BOT, type: 12, name: 'unknown', flags: data[3] & 0x0f });
+  });
+});
+
+/** Type 14, spec §13: the body of a Radar tile for 1 degree on half degrees. */
+describe('MeshWXRadar fine codec', () => {
+  const fine = ({ size = 32, cells = [], ...options } = {}) => MeshWXEncoder.radarFine({
+    seq: 1,
+    bot: BOT,
+    takenMinutes: TAKEN_MIN,
+    south: 30,
+    west: -98,
+    product: 1,
+    rows: rows(size, cells),
+    ...options,
+  });
+  const refused = (kind) => (error) => error instanceof MeshWXDecodeError && error.kind === kind;
+
+  test('theEdgesAreWholeDegreesAndAHalfAdded', () => {
+    // The patches of the shared table: Austin, Dallas, Denver, Honolulu, San Juan, two ties and
+    // one across the equator and Greenwich, with the wire's south, west and half bits.
+    const cases = [
+      [30.0, -98.0, 30, -98, 0],
+      [32.5, -97.5, 32, -98, 3],
+      [39.0, -105.5, 39, -106, 2],
+      [21.0, -158.5, 21, -159, 2],
+      [18.0, -66.5, 18, -67, 2],
+      [30.5, -97.5, 30, -98, 3],
+      [-0.5, -0.5, -1, -1, 3],
+    ];
+    for (const [south, west, wireSouth, wireWest, halves] of cases) {
+      const data = fine({ south, west });
+      const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+      assert.equal(view.getInt8(8), wireSouth, `${south},${west}`);
+      assert.equal(view.getInt16(9, true), wireWest, `${south},${west}`);
+      assert.equal(data[11], (1 << 2) | halves, `${south},${west}`);
+      const out = decode(data);
+      assert.deepStrictEqual([out.south, out.west, out.zoom, out.product], [south, west, -1, 1]);
+      assert.equal(out.name, 'radar_fine');
+      assert.equal(out.type, MeshWXMessageType.radarFine);
+    }
+  });
+
+  test('everyEdgeOfTheMapRoundTrips', () => {
+    for (const south of [-90, -89.5, -1, -0.5, 0, 0.5, 1, 88.5, 89]) {
+      for (const west of [-180, -179.5, -1, -0.5, 0, 0.5, 1, 178.5, 179]) {
+        const data = fine({ south, west, product: 31, source: 3 });
+        const out = decode(data);
+        assert.deepStrictEqual([out.south, out.west, out.product, out.source], [south, west, 31, 3]);
+        assert.equal(bytesToHex(encode(out)), bytesToHex(data));
+      }
+    }
+  });
+
+  test('aTileThatLeavesTheMapIsUndecodable', () => {
+    for (const [why, hex] of [
+      ['west 179.5', '017a4ce40a35c7011eb3000600'],
+      ['west -180.5', '017a4ce40a35c7011e4bff0600'],
+      ['south 89.5', '017a4ce40a35c701599eff0500'],
+      ['south -90.5', '017a4ce40a35c701a59eff0500'],
+    ]) assert.throws(() => decode(hexToBytes(hex)), refused('radarFineOffMap'), why);
+  });
+
+  test('aBrokenBodyIsUndecodable', () => {
+    const dry = hexToBytes(vector('radar_fine_dry').hex);
+    assert.throws(() => decode(dry.subarray(0, 12)), refused('truncated'), 'no cells');
+    assert.throws(() => decode(dry.subarray(0, 11)), refused('truncated'), 'no shape');
+    const partial = hexToBytes(vector('radar_fine_coarse_partial').hex);
+    assert.throws(() => decode(partial.subarray(0, 16)), refused('truncated'), 'bounds and no cells');
+    const bad = Uint8Array.from(partial);
+    bad[13] = 16;
+    assert.throws(() => decode(bad), refused('radarBoundsOutsideGrid'));
+    const tree = hexToBytes(vector('radar_fine_tile').hex);
+    assert.throws(() => decode(tree.subarray(0, tree.length - 2)), refused('radarTreeTruncated'));
+    // Bytes after the tree are not an error.
+    assert.deepStrictEqual(decode(Uint8Array.from([...tree, 0xff])), decode(tree));
+  });
+
+  /** `shape` bit 7 is a form of the cells this client does not know: unknown, not undecodable. */
+  test('theReservedBitIsAnUnknownType', () => {
+    const want = { seq: 46, bot: BOT, type: 14, name: 'unknown', flags: 4 };
+    const data = hexToBytes('2e7a4ce40a35c7011561ffb200');
+    assert.deepStrictEqual(decode(data), want);
+    assert.throws(() => encode(decode(data)), MeshWXEncodeError);
+    // The bit is looked at before the length, the edges, the bounds and the tree.
+    assert.deepStrictEqual(decode(data.subarray(0, 12)), want);
+    const offMap = Uint8Array.from(data);
+    offMap[8] = 0x7f;
+    assert.deepStrictEqual(decode(offMap), want);
+    const partial = Uint8Array.from(data);
+    partial[3] |= MeshWXWire.radarPartialBit;
+    assert.deepStrictEqual(decode(partial), { ...want, flags: 6 });
+  });
+
+  test('theEncoderRefusesWhatTheWireCannotCarry', () => {
+    for (const options of [
+      { south: 30.25 }, { west: -97.75 }, { south: 89.5 }, { south: -90.5 }, { west: 179.5 },
+      { west: -180.5 }, { product: 32 }, { size: 8 }, { size: 16, bounds: [0, 16, 0, 15] },
+      { size: 16, cells: [[12, 3, 1]], bounds: [0, 9, 0, 15] },
+    ]) assert.throws(() => fine(options), MeshWXEncodeError, JSON.stringify(options));
   });
 });

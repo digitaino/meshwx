@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { MeshWXTables } from '../src/meshwx/index.js'
+import { MeshWXTables, decode, hexToBytes } from '../src/meshwx/index.js'
 import { nodeBundleLoader } from '../src/meshwx/nodeLoader.js'
 import {
   WeatherBot,
@@ -22,6 +22,7 @@ import {
   WeatherStateReducer,
   WeatherTransportLink
 } from '../src/weather/index.js'
+import { vector } from './helpers/meshwx-vectors.js'
 import * as F from './helpers/weather-fixtures.js'
 
 const tables = await MeshWXTables.load(nodeBundleLoader())
@@ -863,6 +864,23 @@ describe('WeatherService', () => {
     const settled = F.settlements(h.events)
     assert.equal(settled.length, 1)
     assert.deepStrictEqual(settled[0][1], WeatherRequestOutcome.failed('disconnected'))
+  })
+
+  // MARK: - A radar tile of 1 degree
+
+  // This client never asks for one, so one on the channel is somebody else's answer.
+  it('a radar tile of 1 degree does not settle a waiting radar request', async () => {
+    const austin = { latitude: 30.5, longitude: -97.5 }
+    const fine = decode(hexToBytes(vector('radar_fine_austin').hex))
+    for (const request of [WeatherRequest.radar(austin), WeatherRequest.radarLoop(austin)]) {
+      const h = await makeHarness()
+      await h.service.send(request, { to: F.bot })
+      await h.service.ingest({ ...fine, seq: 1, taken_min: F.t0Minutes })
+      assert.equal(h.service.pendingRequests().length, 1)
+      assert.deepStrictEqual((await h.service.state({ for: F.botID })).radarTiles, [])
+      await h.service.ingest(F.radar({ seq: 2, south: 30, west: -98 }))
+      assert.equal(h.service.pendingRequests().length, 0)
+    }
   })
 
   // MARK: - Retention

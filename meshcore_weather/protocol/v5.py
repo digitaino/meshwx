@@ -57,6 +57,7 @@ __all__ = [
     "TYPE_AREA_SWEEP",
     "TYPE_RADAR",
     "TYPE_PACKED_TEXT",
+    "TYPE_RADAR_FINE",
     "TYPE_NAMES",
     "SUBJECT_WARNING",
     "SUBJECT_AFD",
@@ -91,6 +92,7 @@ __all__ = [
     "FLAG_OBS_AGES",
     "FLAG_COVERAGE_ZONES_CUT",
     "FLAG_COVERAGE_OFFICES_CUT",
+    "COVERAGE_ABILITY_RADAR_FINE",
     "FLAG_TEXT_CUT",
     "FLAG_SWEEP_CUT",
     "FLAG_SWEEP_ADVISORIES",
@@ -131,11 +133,14 @@ __all__ = [
     "MAX_SWEEP_SCOPE_STATES",
     "RADAR_GRID",
     "RADAR_COARSE_GRID",
+    "RADAR_FINE_ZOOM",
+    "MIN_RADAR_ZOOM",
     "MAX_RADAR_ZOOM",
     "RADAR_LOOP_WINDOW_MIN",
     "RADAR_LOOP_MAX_FRAMES",
     "RADAR_LOOP_MIN_SPACING_MIN",
     "MAX_RADAR_PRODUCT",
+    "MAX_RADAR_FINE_PRODUCT",
     "RADAR_LEVELS_DBZ",
     "RADAR_REQUEST_LETTER",
     "Header",
@@ -219,6 +224,9 @@ TYPE_RADAR = 11
 #: (spec 8.1), for the apps whose Request says they read it.  Everyone else
 #: gets the same words as Text.
 TYPE_PACKED_TEXT = 13
+#: Radar fine (spec 13.6): a tile of one degree, its edges on half degrees,
+#: with the body of a Radar tile.  Sent only in answer to `>radar ... z-1`.
+TYPE_RADAR_FINE = 14
 
 TYPE_NAMES = {
     TYPE_WARNING: "warning",
@@ -233,6 +241,7 @@ TYPE_NAMES = {
     TYPE_AREA_SWEEP: "area_sweep",
     TYPE_RADAR: "radar",
     TYPE_PACKED_TEXT: "packed_text",
+    TYPE_RADAR_FINE: "radar_fine",
 }
 
 # Text subjects (spec 8).
@@ -296,6 +305,11 @@ FLAG_OBS_AGES = 0x1
 # shorter than what the bot really covers, so absence proves nothing.
 FLAG_COVERAGE_ZONES_CUT = 0x1
 FLAG_COVERAGE_OFFICES_CUT = 0x2
+
+# Coverage `abilities`, the byte after the last run (spec 10).  Absent and 0
+# both mean the bot announces nothing; a reader ignores the bits it does not know.
+#: Bit 0: answers `>radar ... z-1` with Radar fine.
+COVERAGE_ABILITY_RADAR_FINE = 0x01
 
 #: Text flags nibble, bit 0 (spec 8): the product was longer
 #: than eight chunks and the tail was dropped.  It is set on *every* chunk of
@@ -433,7 +447,10 @@ MAX_SWEEP_SCOPE_STATES = 15
 #: Cells along one side of a tile, and of a coarse one.
 RADAR_GRID = 32
 RADAR_COARSE_GRID = 16
-#: A tile spans 2 ** (zoom + 1) degrees: 2, 4, 8, 16.
+#: A tile spans 2 ** (zoom + 1) degrees: 1 at the fine zoom, which travels as
+#: type 14, and 2, 4, 8, 16 at zoom 0 to 3, which travel as type 11.
+RADAR_FINE_ZOOM = -1
+MIN_RADAR_ZOOM = RADAR_FINE_ZOOM
 MAX_RADAR_ZOOM = 3
 #: `>radar ... loop` (spec 13.5): the pictures of the last hour,
 #: at least 10 minutes apart, at most five of them, the newest included.
@@ -442,6 +459,12 @@ RADAR_LOOP_MAX_FRAMES = 5
 RADAR_LOOP_MIN_SPACING_MIN = 10
 #: `product` is six bits beside the zoom.
 MAX_RADAR_PRODUCT = 63
+#: Radar fine's `shape` (spec 13.6): the half degrees of the two edges, five
+#: bits of `product`, and a bit no encoder sets.
+MAX_RADAR_FINE_PRODUCT = 31
+_RADAR_FINE_HALF_SOUTH = 0x01
+_RADAR_FINE_HALF_WEST = 0x02
+_RADAR_FINE_RESERVED = 0x80
 #: Level 1 starts at the first, level 2 at the second, level 3 at the third.
 RADAR_LEVELS_DBZ = (20, 35, 50)
 #: The Not-available letter of `>radar`.  Not `r`: that is `>rain`, and a
@@ -1262,6 +1285,7 @@ def encode_coverage(
     areas: "list[tuple[int, bool, int, int]] | None" = None,
     zones_cut: bool = False,
     offices_cut: bool = False,
+    abilities: "int | None" = None,
 ) -> bytes:
     """Encode a Coverage message: what the bot carries, stated by the bot.
 
@@ -1271,7 +1295,9 @@ def encode_coverage(
     into ``index.json`` ``offices``; ``areas`` are the same ``(state_index,
     is_county, start, run)`` runs a Warning's area list uses.  A cut flag says
     that list is shorter than what the bot really covers, so a code missing
-    from it means "not stated", never "not covered".
+    from it means "not stated", never "not covered".  ``abilities`` is the byte
+    after the last run, what the bot can do beyond what every bot does
+    (``COVERAGE_ABILITY_…``); None leaves it out.
 
     Coverage takes no ``source``: it describes the bot's own configuration,
     not a weather product, so its source bits stay ``SOURCE_UNSTATED``.
@@ -1298,6 +1324,8 @@ def encode_coverage(
     for office in offices:
         out.append(_u8(int(office), "office"))
     out += _encode_areas(areas, minimum=0, maximum=MAX_COVERAGE_RUNS)
+    if abilities is not None:
+        out.append(_u8(int(abilities), "abilities"))
     return _check_size(bytes(out), "coverage")
 
 
@@ -1308,7 +1336,7 @@ def _decode_coverage(data: bytes, hdr: Header) -> dict:
     radius, stations, n = struct.unpack_from("<HBB", data, 10)
     _need(data, 14 + n, "coverage offices")
     offices = list(data[14:14 + n])
-    areas, _end = _decode_areas(data, 14 + n)
+    areas, end = _decode_areas(data, 14 + n)
     out = hdr.as_dict()
     out.update(
         lat=round(lat, 4),
@@ -1320,6 +1348,8 @@ def _decode_coverage(data: bytes, hdr: Header) -> dict:
         zones_cut=bool(hdr.flags & FLAG_COVERAGE_ZONES_CUT),
         offices_cut=bool(hdr.flags & FLAG_COVERAGE_OFFICES_CUT),
     )
+    if len(data) > end:
+        out["abilities"] = data[end]
     return out
 
 
@@ -2147,12 +2177,13 @@ def _decode_area_sweep(data: bytes, hdr: Header) -> dict:
 
 
 # --------------------------------------------------------------------------
-# Radar (type 11, spec 13) -- one tile of a radar picture
+# Radar (types 11 and 14, spec 13) -- one tile of a radar picture
 # --------------------------------------------------------------------------
 
 
-def radar_tile(lat: float, lon: float, zoom: int = 0) -> "tuple[int, int]":
-    """The tile that answers a coordinate: ``(south, west)`` in whole degrees.
+def radar_tile(lat: float, lon: float, zoom: int = 0) -> "tuple[float, float]":
+    """The tile that answers a coordinate: ``(south, west)``, in whole degrees
+    at zoom 0 to 3 and on half degrees at the fine zoom.
 
     Tiles sit on a lattice of half their span so that every phone can use a
     tile any phone asked for, and the one chosen is the one whose *centre* is
@@ -2160,11 +2191,11 @@ def radar_tile(lat: float, lon: float, zoom: int = 0) -> "tuple[int, int]":
     span to an edge.  ``floor(x / step + 0.5)`` and not ``round``: a tie must
     fall the same way in every language a client is written in.
     """
-    if not (0 <= zoom <= MAX_RADAR_ZOOM):
-        raise ValueError(f"zoom must be 0..{MAX_RADAR_ZOOM}, got {zoom}")
-    step = 1 << zoom
+    if not (MIN_RADAR_ZOOM <= zoom <= MAX_RADAR_ZOOM):
+        raise ValueError(f"zoom must be {MIN_RADAR_ZOOM}..{MAX_RADAR_ZOOM}, got {zoom}")
+    step = 0.5 if zoom == RADAR_FINE_ZOOM else 1 << zoom
 
-    def origin(value: float) -> int:
+    def origin(value: float) -> float:
         centre = int((value / step + 0.5) // 1) * step
         return centre - step
 
@@ -2268,8 +2299,8 @@ def encode_radar(
     bot: int,
     *,
     taken_min: int,
-    south: int,
-    west: int,
+    south: float,
+    west: float,
     zoom: int,
     product: int,
     rows: "list[list[int]]",
@@ -2280,7 +2311,9 @@ def encode_radar(
 
     ``rows`` is the grid, north row first, west column first, each cell a
     level 0 to 3; 32 rows of 32 for a fine tile, 16 of 16 for a coarse one,
-    and the coarse flag follows from which it is.  A caller whose fine grid
+    and the coarse flag follows from which it is.  ``south`` and ``west`` are
+    whole degrees at zoom 0 to 3; at ``RADAR_FINE_ZOOM`` the packet is a Radar
+    fine (type 14) and they are multiples of half a degree.  A caller whose fine grid
     does not fit catches the error and sends ``radar.tiles.simplify(tile)``,
     which always does.
 
@@ -2293,12 +2326,17 @@ def encode_radar(
         raise ValueError(f"rows must be {RADAR_GRID} x {RADAR_GRID} or {RADAR_COARSE_GRID} x {RADAR_COARSE_GRID}")
     if any(not (0 <= v <= 3) for r in rows for v in r):
         raise ValueError("a radar level must be 0..3")
-    if not (0 <= zoom <= MAX_RADAR_ZOOM):
-        raise ValueError(f"zoom must be 0..{MAX_RADAR_ZOOM}, got {zoom}")
-    if not (0 <= product <= MAX_RADAR_PRODUCT):
-        raise ValueError(f"product must be 0..{MAX_RADAR_PRODUCT}, got {product}")
-    if not (-90 <= south <= 90):
-        raise ValueError(f"south must be -90..90, got {south}")
+    if not (MIN_RADAR_ZOOM <= zoom <= MAX_RADAR_ZOOM):
+        raise ValueError(f"zoom must be {MIN_RADAR_ZOOM}..{MAX_RADAR_ZOOM}, got {zoom}")
+    fine = zoom == RADAR_FINE_ZOOM
+    max_product = MAX_RADAR_FINE_PRODUCT if fine else MAX_RADAR_PRODUCT
+    if not (0 <= product <= max_product):
+        raise ValueError(f"product must be 0..{max_product}, got {product}")
+    if fine and ((south * 2) % 1 or (west * 2) % 1):
+        raise ValueError(f"the edges must be multiples of half a degree, got {south}, {west}")
+    max_south = 89 if fine else 90
+    if not (-90 <= south <= max_south):
+        raise ValueError(f"south must be -90..{max_south}, got {south}")
     if not (-180 <= west <= 179):
         raise ValueError(f"west must be -180..179, got {west}")
     flags = FLAG_RADAR_COARSE if size == RADAR_COARSE_GRID else 0
@@ -2316,18 +2354,46 @@ def encode_radar(
             raise ValueError("a cell outside the bounds must be level 0")
         flags |= FLAG_RADAR_PARTIAL
         extra = bytes(bounds)
+    if fine:
+        # Whole degrees rounded down, and the half that is added to each.
+        half_south, half_west = int(south * 2), int(west * 2)
+        mtype, south, west = TYPE_RADAR_FINE, half_south >> 1, half_west >> 1
+        shape = (product << 2) | ((half_west & 1) << 1) | (half_south & 1)
+    else:
+        mtype, shape = TYPE_RADAR, (product << 2) | zoom
     out = (
-        encode_header(seq, bot, TYPE_RADAR, pack_source(source, flags))
-        + struct.pack("<IbhB", _u32(taken_min, "taken_min"), south, west, (product << 2) | zoom)
+        encode_header(seq, bot, mtype, pack_source(source, flags))
+        + struct.pack("<IbhB", _u32(taken_min, "taken_min"), south, west, shape)
         + extra
         + _radar_pack(rows)
     )
-    return _check_size(out, "radar")
+    return _check_size(out, TYPE_NAMES[mtype])
 
 
 def _decode_radar(data: bytes, hdr: Header) -> dict:
     _need(data, 13, "radar")
     taken, south, west, shape = struct.unpack_from("<IbhB", data, 4)
+    return _radar_dict(data, hdr, taken, south, west, shape & 0x03, shape >> 2)
+
+
+def _decode_radar_fine(data: bytes, hdr: Header) -> dict:
+    # The reserved bit says the cells are in a form this decoder does not
+    # know, so it is looked at before anything else can be found wrong.
+    if len(data) > 11 and data[11] & _RADAR_FINE_RESERVED:
+        return {**hdr.as_dict(), "name": "unknown"}
+    _need(data, 13, "radar fine")
+    taken, south, west, shape = struct.unpack_from("<IbhB", data, 4)
+    south += 0.5 * bool(shape & _RADAR_FINE_HALF_SOUTH)
+    west += 0.5 * bool(shape & _RADAR_FINE_HALF_WEST)
+    if not (-90 <= south <= 89 and -180 <= west <= 179):
+        raise ValueError(f"radar fine: a tile at {south}, {west} is off the map")
+    return _radar_dict(data, hdr, taken, south, west, RADAR_FINE_ZOOM, (shape >> 2) & MAX_RADAR_FINE_PRODUCT)
+
+
+def _radar_dict(data: bytes, hdr: Header, taken: int, south: float, west: float,
+                zoom: int, product: int) -> dict:
+    """The fixed fields of either type with its bounds and cells, which begin
+    at byte 12 of both."""
     coarse = bool(hdr.flags & FLAG_RADAR_COARSE)
     partial = bool(hdr.flags & FLAG_RADAR_PARTIAL)
     size = RADAR_COARSE_GRID if coarse else RADAR_GRID
@@ -2346,8 +2412,8 @@ def _decode_radar(data: bytes, hdr: Header) -> dict:
         taken_min=taken,
         south=south,
         west=west,
-        zoom=shape & 0x03,
-        product=shape >> 2,
+        zoom=zoom,
+        product=product,
         coarse=coarse,
         partial=partial,
         bounds=bounds,
@@ -2375,6 +2441,7 @@ _DECODERS = {
     TYPE_AREA_SWEEP: _decode_area_sweep,
     TYPE_RADAR: _decode_radar,
     TYPE_PACKED_TEXT: _decode_packed_text,
+    TYPE_RADAR_FINE: _decode_radar_fine,
 }
 
 

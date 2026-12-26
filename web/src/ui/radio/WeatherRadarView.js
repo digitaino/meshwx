@@ -289,7 +289,7 @@ function LoopCard({ app, page, words, model, player, togglePlay, status }) {
         ? Line(words.radarLoopCost(WeatherRadarLoop.maxFrames), { key: 'loop-cost' })
         : null,
       asks
-        ? AskButton({ app, page, title: t('weather.radar.loop.ask'), request: model.loopRequest, key: 'loop-ask' })
+        ? AskButton({ app, page, title: t('weather.radar.loop.askWeb'), request: model.loopRequest, key: 'loop-ask' })
         : null,
       asks ? Line(t('weather.radar.loop.footnote'), { key: 'loop-footnote' }) : null))
 }

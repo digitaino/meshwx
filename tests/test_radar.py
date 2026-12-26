@@ -1,4 +1,4 @@
-"""Radar (type 11, spec 13, revision 11; loops, revision 13): the tile codec, reading a real EMWIN radar GIF, cutting a tile from it, and the
+"""Radar (types 11 and 14, spec 13): the tile codec, reading a real EMWIN radar GIF, cutting a tile from it, and the
 `>radar` request with its limits.
 
 The two pictures under tests/fixtures/radar are as the dish received them on
@@ -21,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 
 from meshcore_weather.config import settings
@@ -107,7 +108,7 @@ def test_zoom_out_of_range_is_refused():
     with pytest.raises(ValueError):
         v5.radar_tile(30, -97, 4)
     with pytest.raises(ValueError):
-        v5.radar_tile(30, -97, -1)
+        v5.radar_tile(30, -97, -2)
 
 
 # ---------------------------------------------------------------------------
@@ -552,7 +553,11 @@ def test_the_service_answers_and_lets_go_of_old_pictures():
     ("z3", ("", 3, None)),
     ("zion il", ("zion il", 0, None)),       # a town, not a zoom
     ("austin tx z4", None),
-    ("austin tx z-1", ("austin tx z-1", 0, None)),   # no such zoom: a place that will not resolve
+    ("austin tx z-1", ("austin tx", -1, None)),
+    ("32.780,-96.800 z-1", ("32.780,-96.800", -1, None)),
+    ("30.5,-97.5 z-1 loop 2353 2338", ("30.5,-97.5", -1, [1433, 1418])),
+    ("z-1", ("", -1, None)),                 # the bot's home
+    ("austin tx z-2", ("austin tx z-2", 0, None)),   # no such zoom: a place that will not resolve
     ("32.780,-96.800 loop", ("32.780,-96.800", 0, [])),
     ("30.270,-97.740 z1 loop 2353 2338", ("30.270,-97.740", 1, [1433, 1418])),
     ("78701 Z1 LOOP 0008", ("78701", 1, [8])),
@@ -891,3 +896,268 @@ async def test_a_loop_with_no_picture_says_so(monkeypatch):
     responder, sent = _responder(monkeypatch, root=LOOP_ROOT, now=LOOP_NOW + timedelta(hours=3))
     await responder.handle_request(">radar 37.000,-97.000 loop", "aa")
     assert v5.decode(sent[0])["reason"] == v5.REASON_NO_DATA
+
+
+# ---------------------------------------------------------------------------
+# The 1 degree tile (type 14, `z-1`)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("lat, lon, fine, wide", [
+    (30.2672, -97.7431, (30.0, -98.0), (29, -99)),       # Austin
+    (32.78, -96.80, (32.5, -97.5), (32, -98)),           # Dallas
+    (39.74, -104.99, (39.0, -105.5), (39, -106)),        # Denver
+    (21.31, -157.86, (21.0, -158.5), (20, -159)),        # Honolulu
+    (18.47, -66.11, (18.0, -66.5), (17, -67)),           # San Juan
+    (30.25, -97.75, (30.0, -98.0), (29, -99)),           # a tie goes up
+    (30.75, -97.25, (30.5, -97.5), (30, -98)),
+    (-0.1, 0.1, (-0.5, -0.5), (-1, -1)),
+    (30.5, -97.5, (30.0, -98.0), (30, -98)),             # Austin's fine tile by its middle
+])
+def test_the_fine_tile_for_a_coordinate(lat, lon, fine, wide):
+    assert v5.radar_tile(lat, lon, -1) == fine
+    assert v5.radar_tile(lat, lon, 0) == wide
+
+
+def test_a_fine_tile_lies_inside_the_2_degree_tile_of_the_same_coordinate():
+    import random
+    rng = random.Random(1)
+    assert tile_span(-1) == 1
+    for _ in range(10_000):
+        lat, lon = rng.uniform(-88, 88), rng.uniform(-178, 178)
+        fine, wide = v5.radar_tile(lat, lon, -1), v5.radar_tile(lat, lon, 0)
+        for value, edge, outer in zip((lat, lon), fine, wide):
+            assert 0.25 <= value - edge <= 0.75
+            assert outer <= edge and edge + 1 <= outer + 2
+
+
+def _fine_ids(lat, lon):
+    return [f.id for f in candidates(list(FRAMES.values()), *v5.radar_tile(lat, lon, -1), -1)]
+
+
+def test_only_a_fine_picture_that_holds_all_of_it_makes_a_fine_tile():
+    assert _fine_ids(32.78, -96.80) == ["RADSTHPL", "RADSMSVY"]          # never the national picture
+    assert _fine_ids(18.47, -66.11) == ["RADALLPR"]
+    assert _fine_ids(61.2, -149.9) == []                                 # Alaska is 12 pixels a degree
+    assert _fine_ids(13.45, 144.79) == []                                # Guam is not calibrated
+    # The Carolinas at 36 N: an edge of every regional picture runs through the tile.
+    assert candidates(list(FRAMES.values()), 35.5, -82.0, -1) == []
+    assert "RADREFUS" in [f.id for f in candidates(list(FRAMES.values()), 35, -83, 0)]
+    # A whole tile is whole in the grid too, all over the lattice.
+    for half_south in range(40, 100):
+        for half_west in range(-250, -130):
+            south, west = half_south / 2, half_west / 2
+            for f in candidates(list(FRAMES.values()), south, west, -1):
+                assert f.south <= south + 1e-9 and south + 1 <= f.north + 1e-9
+                assert f.west <= west + 1e-9 and west + 1 <= f.east + 1e-9
+
+
+@pytest.mark.parametrize("name, seq, lat, lon", [
+    ("radar_fine_tile", 43, 32.78, -96.80),
+    ("radar_fine_austin", 44, 30.2672, -97.7431),
+])
+def test_the_fine_vectors_are_what_the_bot_cuts(name, seq, lat, lon):
+    vector = next(v for v in json.loads(
+        (Path(__file__).parent.parent / "docs" / "meshwx_v5_vectors.json").read_text()) if v["name"] == name)
+    tile, picture, frame = RadarService(FIXTURES).tile_for(lat, lon, -1, now=NOW)
+    assert tile.bounds is None and frame.id == "RADSTHPL"
+    assert b.radar_message(seq, BOT, tile, picture, frame).hex() == vector["hex"]
+
+
+def test_a_fine_tile_too_busy_for_a_packet_is_simplified():
+    picture, frame = read_picture(STHPL, "RADSTHPL"), FRAMES["RADSTHPL"]
+    tile = _noise(cut_tile(picture, frame, 32.5, -97.5, -1))
+    data, rows = _sent(tile, picture, frame)
+    assert data[3] >> 4 == v5.TYPE_RADAR_FINE and data[3] & 0x3 == 0
+    assert _merged_squares(tile.rows, rows)
+
+
+def _with_a_hidden_block(where, size, first=10):
+    """A tile of steady moderate rain with a square of cells hidden in the picture."""
+    frame, (south, west, zoom) = FRAMES["RADSTHPL"], where
+    picture = read_picture(STHPL, "RADSTHPL")
+    levels = np.full_like(picture.levels, 2)
+    cell = tile_span(zoom) / v5.RADAR_GRID
+    top, bottom = (frame.y(south + tile_span(zoom) - r * cell) for r in (first, first + size))
+    left, right = (frame.x(west + c * cell) for c in (first, first + size))
+    levels[int(top):int(bottom) + 1, int(left):int(right) + 1] = -1
+    return cut_tile(replace(picture, levels=levels), frame, south, west, zoom)
+
+
+def test_ground_hidden_by_a_label_is_not_dry_in_a_fine_tile():
+    tile = _with_a_hidden_block((32.5, -97.5, -1), size=12)
+    assert int((tile.pixels.sum(axis=2) == 0).sum()) >= 12 * 12
+    assert tile.rows == [[2] * 32] * 32
+
+
+def test_how_far_a_type_11_tile_fills_hidden_ground_does_not_change():
+    """Four cells from each side: the middle of a wide block stays 0."""
+    tile = _with_a_hidden_block((32, -98, 0), size=12)
+    hidden = tile.pixels.sum(axis=2) == 0
+    deep = [(r, c) for r in range(4, 28) for c in range(4, 28) if hidden[r - 4:r + 5, c - 4:c + 5].all()]
+    assert deep and {(r, c) for r in range(32) for c in range(32) if tile.rows[r][c] == 0} == set(deep)
+
+
+def _shapes(sent):
+    return [(d["name"], d.get("south"), d.get("west"), d.get("zoom")) for d in map(v5.decode, sent)]
+
+
+FINE_DALLAS = ("radar_fine", 32.5, -97.5, -1)
+WIDE_DALLAS = ("radar", 32, -98, 0)
+
+
+async def test_a_fine_request_is_one_type_14_with_its_own_window(monkeypatch):
+    responder, sent = _responder(monkeypatch)
+    assert await responder.handle_request(">radar 32.780,-96.800 z-1", "aa") == "1 packet(s), 100 B"
+    assert _shapes(sent) == [FINE_DALLAS]
+    assert [(c["south"], c["west"], c["zoom"]) for c in responder.radar_cooldowns()] == [(32.5, -97.5, -1)]
+    await responder.handle_request(">radar 33,-97 z-1", "bb")             # the same tile, by its middle
+    assert v5.decode(sent[1])["reason"] == v5.REASON_RATE_LIMITED
+    await responder.handle_request(">radar 32.780,-96.800", "cc")         # the 2 degree tile is another tile
+    await responder.handle_request(">radar 32.780,-96.800 z-1", "aa2", again=True)
+    assert _shapes(sent[2:]) == [WIDE_DALLAS, FINE_DALLAS]
+
+
+async def test_without_a_fine_picture_the_answer_is_the_2_degree_tile(monkeypatch):
+    from meshcore_weather.radar import tiles
+    responder, sent = _responder(monkeypatch)
+    monkeypatch.setattr(tiles, "FINE_MIN_PX_PER_DEGREE", 1000.0)
+    await responder.handle_request(">radar 32.780,-96.800", "aa")
+    await responder.handle_request(">radar 32.780,-96.800 z-1", "bb")     # inside that tile's window
+    assert v5.decode(sent[1])["reason"] == v5.REASON_RATE_LIMITED
+    responder.clear_radar_cooldowns()
+    await responder.handle_request(">radar 32.780,-96.800 z-1", "cc")
+    assert _shapes([sent[2]]) == [WIDE_DALLAS] and sent[2][1:] == sent[0][1:]
+    await responder.handle_request(">radar 32.780,-96.800", "dd")         # and the fallback starts it
+    assert v5.decode(sent[3])["reason"] == v5.REASON_RATE_LIMITED
+
+
+async def test_with_every_regional_picture_too_old_the_national_one_serves(monkeypatch):
+    import numpy as np
+    responder, sent = _responder(monkeypatch)
+    from meshcore_weather.radar import service as service_mod
+    regional = read_picture(STHPL, "RADSTHPL")
+    old = replace(regional, taken=NOW - timedelta(minutes=61))
+    national = FRAMES["RADREFUS"]
+    held = {"RADSTHPL": old, "RADSMSVY": old,
+            "RADREFUS": replace(regional, levels=np.zeros((national.height, national.width), np.int8))}
+    monkeypatch.setattr(service_mod.shared().source, "newest", lambda product, now=None: held.get(product))
+    await responder.handle_request(">radar 32.780,-96.800 z-1", "aa")
+    assert _shapes(sent) == [WIDE_DALLAS] and v5.decode(sent[0])["product"] == 0
+    held.pop("RADREFUS")
+    await responder.handle_request(">radar 32.780,-96.800 z-1", "bb")
+    assert v5.decode(sent[1])["reason"] == v5.REASON_NO_DATA
+
+
+async def test_the_last_hour_of_a_fine_tile(monkeypatch):
+    responder, sent = _responder(monkeypatch, root=LOOP_ROOT, now=LOOP_NOW)
+    await responder.handle_request(">radar 37,-97 z-1 loop", "aa")
+    assert _shapes(sent) == [("radar_fine", 36.5, -97.5, -1)] * 3
+    assert [v5.decode(x)["taken_min"] % 1440 for x in sent] == [22, 58, 68]
+    sent.clear()
+    await responder.handle_request(">radar 37,-97 z-1 loop 0108 0022", "bb")
+    assert [v5.decode(x)["taken_min"] % 1440 for x in sent] == [58]
+
+
+@pytest.mark.parametrize("held", ["", " 0058", " 0108", " 0108 0058 0022"])
+async def test_a_loop_that_falls_back_is_one_picture(monkeypatch, held):
+    """The list names pictures of the 1 degree tile, so it does not leave out
+    the 2 degree one or open its window."""
+    from meshcore_weather.radar import tiles
+    monkeypatch.setattr(tiles, "FINE_MIN_PX_PER_DEGREE", 1000.0)
+    responder, sent = _responder(monkeypatch, root=LOOP_ROOT, now=LOOP_NOW)
+    await responder.handle_request(f">radar 37,-97 z-1 loop{held}", "aa")
+    assert _shapes(sent) == [("radar", 36, -98, 0)] and v5.decode(sent[0])["taken_min"] % 1440 == 68
+    await responder.handle_request(f">radar 37,-97 z-1 loop{held}", "bb")
+    assert v5.decode(sent[1])["reason"] == v5.REASON_RATE_LIMITED
+    await responder.handle_request(f">radar 37,-97 z-1 loop{held}", "cc", again=True)
+    assert _shapes(sent[2:]) == [("radar", 36, -98, 0)]
+
+
+@pytest.mark.parametrize("text", [">radar 32.780,-96.800 z-1", ">radar 32.780,-96.800 z-1 loop 2338"])
+async def test_switched_off_the_bot_answers_as_one_that_does_not_know_it(monkeypatch, text):
+    monkeypatch.setattr(settings, "radar_fine", False)
+    responder, sent = _responder(monkeypatch)
+    await responder.handle_request(text, "aa")
+    out = v5.decode(sent[0])
+    assert (out["name"], out["request"], out["reason"]) == ("not_available", "x", v5.REASON_UNKNOWN_LOCATION)
+    from meshcore_weather.radar import service as service_mod
+    assert service_mod.shared().abilities() == 0
+    await responder.handle_request(">radar 32.780,-96.800", "bb")         # the others are as they were
+    assert _shapes(sent[1:]) == [WIDE_DALLAS]
+
+
+def _audit_script():
+    import importlib.util
+    path = Path(__file__).parent.parent / "scripts" / "radar_audit.py"
+    spec = importlib.util.spec_from_file_location("radar_audit", path)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    return script
+
+
+async def test_the_audit_reads_fine_tiles_from_the_log_and_from_the_file(monkeypatch, tmp_path, caplog):
+    responder, sent = _responder(monkeypatch)
+    with caplog.at_level("INFO"):
+        await responder.handle_request(">radar 30.5,-97.5 z-1", "aa")
+        await responder.handle_request(">radar 32.780,-96.800 z-1", "bb")
+        await responder.handle_request(">radar 32.780,-96.800", "cc")
+    logged = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Radar tile")]
+    assert [m.split(" from")[0] for m in logged] == [
+        "Radar tile 30,-98 z-1", "Radar tile 32.5,-97.5 z-1", "Radar tile 32,-98 z0"]
+    audit_file = (tmp_path / "radar_audit.jsonl").read_text()
+    lines = [json.loads(x) for x in audit_file.splitlines()]
+    assert [(x["south"], x["west"], x["zoom"]) for x in lines] == [(30, -98, -1), (32.5, -97.5, -1), (32, -98, 0)]
+
+    # The journal gives a time to the second and no date for the picture.
+    stamps = [datetime.fromtimestamp(x["ts"], timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+0000") for x in lines]
+    journal = "\n".join(f"{at} pi python[1]: INFO x: {m}" for at, m in zip(stamps, logged))
+    script = _audit_script()
+
+    def collected(name, audit, log):
+        def ssh(command, **kw):
+            return audit if command.startswith("cat ") else log if command.startswith("journalctl") else ""
+        monkeypatch.setattr(script, "ssh", ssh)
+        script.collect(tmp_path / name, hours=26)
+        return script.load_jsonl(tmp_path / name / "corpus" / "pulls.jsonl")
+
+    from_file, from_log = collected("file", audit_file, ""), collected("log", "", journal)
+    assert [x["source"] for x in from_file + from_log] == ["audit"] * 3 + ["journal"] * 3
+
+    def keys(pulls):
+        return [(x["ts"], x["south"], x["west"], x["zoom"]) for x in pulls]
+    assert keys(from_file) == keys(from_log)
+    assert [type(x["south"]) for x in from_log] == [int, float, int]
+    assert [x["source"] for x in collected("both", audit_file, journal)] == ["audit"] * 3    # each send once
+
+
+def test_the_audit_report_keeps_the_fine_tiles_apart(monkeypatch, tmp_path):
+    from meshcore_weather.radar import audit
+    script, frame = _audit_script(), FRAMES["RADSTHPL"]
+    picture = read_picture(STHPL, "RADSTHPL")
+    day = tmp_path / "corpus" / "gifs" / "2026-09-20"
+    day.mkdir(parents=True)
+    (day / STHPL.name).write_bytes(STHPL.read_bytes())
+    pulls = tmp_path / "corpus" / "pulls.jsonl"
+
+    def pull(*where):
+        tile = cut_tile(picture, frame, *where)
+        audit.record(request=">radar", sender="s", tile=tile, picture=picture, frame=frame,
+                     packet=b.radar_message(1, BOT, tile, picture, frame), file=pulls)
+        return script.packet_size(tile)
+
+    pull(32, -98, 0)
+    plain = (script.evaluate(tmp_path, hours=10**5, sample=1) / "REPORT.md").read_text()
+    assert "1 degree tiles" not in plain
+    assert pull(32.5, -97.5, -1) == (100, False)
+    out = script.evaluate(tmp_path, hours=10**5, sample=1)
+    text = (out / "REPORT.md").read_text()
+
+    def table(report, title):
+        return report.split(title)[1].split("\n\n")[1].splitlines()
+    assert table(text, "## Fidelity") == table(plain, "## Fidelity")       # the daily figures stay comparable
+    fine = table(text, "## 1 degree tiles")
+    assert fine[0] == table(text, "## Fidelity")[0] and len(fine) == 5 and fine[2].startswith("| light and up |")
+    results = json.loads((out / "report.json").read_text())["results"]
+    assert [r["reproduced"] for r in results if r["kind"] == "pull"] == [True, True]
+    assert all(r["tile"][2] >= 0 for r in results if r["kind"] == "sample")

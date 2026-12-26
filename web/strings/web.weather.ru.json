@@ -71,5 +71,12 @@
  "weather.areaMap.pickerSelected": "Выбрано: %lld",
  "weather.requests.allTitle": "Все запросы",
  "weather.radar.empty": "Снимка радара пока нет.",
- "weather.radar.ask": "Запросить снимок радара у %@"
+ "weather.radar.ask": "Запросить снимок радара у %@",
+ "weather.radar.moved": "С тех пор осадки сместились.",
+ "weather.radar.width": "Охват",
+ "weather.radar.notAsked": "Ещё не запрашивалось.",
+ "weather.radar.partial": "Часть этой области находится за пределами снимка радара.",
+ "weather.radar.coarse": "Насыщенный снимок, отправлен с половинной детализацией, чтобы уместиться в один пакет.",
+ "weather.radar.loop.askWeb": "Запросить последний час",
+ "weather.radar.loop.footnote": "Снимки, которые уже есть на этом устройстве, повторно не отправляются."
 }

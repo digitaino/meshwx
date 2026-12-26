@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { MeshWXRadar, MeshWXWire } from '../src/meshwx/index.js'
+import { MeshWXRadar, MeshWXWire, decode, hexToBytes } from '../src/meshwx/index.js'
 import {
   InMemoryWeatherStateStore,
   KeyValueWeatherStateStore,
@@ -26,6 +26,7 @@ import {
   weatherStateFromSnapshot,
   weatherStateSnapshot
 } from '../src/weather/index.js'
+import { vector } from './helpers/meshwx-vectors.js'
 import * as F from './helpers/weather-fixtures.js'
 
 /**
@@ -2055,6 +2056,33 @@ describe('WeatherStateReducer radar tiles', () => {
     assert.deepStrictEqual(
       bot.state.radarTiles.map((one) => F.t0Minutes - one.radar.taken_min), [0, 15, 170]
     )
+  })
+
+  /**
+   * Type 14 is decoded and not kept. Its number counts, so the tile after it is the next message
+   * and not one with something missed before it. The same for a form of it this client cannot
+   * read.
+   */
+  it('a tile of 1 degree between two tiles leaves no gap and stores nothing', () => {
+    const fine = decode(hexToBytes(vector('radar_fine_austin').hex))
+    const reserved = decode(hexToBytes('2e7a4ce40a35c7011561ffb200'))
+    assert.deepStrictEqual([fine.name, reserved.name], ['radar_fine', 'unknown'])
+    for (const between of [{ ...fine, seq: 2, taken_min: F.t0Minutes }, { ...reserved, seq: 2 }]) {
+      const bot = new Bot()
+      bot.apply(F.radar({ seq: 1, south: 29, west: -99, takenMinutes: F.t0Minutes - 15 }), F.t0)
+      const before = bot.state
+      assert.deepStrictEqual(
+        bot.apply(between, F.t0 + 1000), [WeatherStateChange.unknownType({ rawType: 14 })]
+      )
+      assert.deepStrictEqual(bot.state.radarTiles, before.radarTiles)
+      assert.equal(bot.state.lastSeq, 2)
+      assert.deepStrictEqual(
+        bot.apply(F.radar({ seq: 3, south: 29, west: -99 }), F.t0 + 2000),
+        [WeatherStateChange.radarStored(austin, { takenMinutes: F.t0Minutes })]
+      )
+      assert.equal(bot.state.needsDigest, false)
+      assert.deepStrictEqual(bot.state.radarTiles.map((one) => one.tile), [austin, austin])
+    }
   })
 
   it('a tile survives the round trip through persisted JSON', () => {

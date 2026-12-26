@@ -192,6 +192,61 @@ def test_a_big_real_coverage_still_fits_one_packet():
     assert len(d["areas"]) <= v5.MAX_COVERAGE_RUNS
 
 
+# -- The abilities byte ------------------------------------------------------
+
+
+@pytest.mark.parametrize("offices, runs, sent_runs", [(22, 30, 29), (22, 29, 29), (21, 30, 30)])
+def test_the_abilities_byte_costs_a_run_only_when_both_lists_are_full(monkeypatch, offices, runs, sent_runs):
+    # Two runs of one zone: the last of them is the one that can go.
+    areas = [(42, False, 10 * i + 1, 1 if i in (4, 7) else 3) for i in range(runs)]
+    facts = {"center": AUSTIN, "radius_km": 400, "stations": 12, "office_idx": list(range(offices)),
+             "areas": areas, "zones_cut": False, "offices_cut": False}
+    monkeypatch.setattr(b, "coverage_facts", lambda *a, **k: facts)
+    msg = b.coverage_message(1, BOT, None, abilities=1)
+    d = v5.decode(msg)
+    assert len(msg) == 15 + offices + 4 * sent_runs + 1 <= v5.MAX_SEND
+    assert d["abilities"] == 1 and len(d["offices"]) == offices
+    assert d["zones_cut"] is (sent_runs < runs)
+    starts = [a["start"] for a in d["areas"]]
+    assert starts == [a[2] for i, a in enumerate(areas) if sent_runs == runs or i != 7]
+    assert len(facts["areas"]) == runs                      # the facts are not changed
+    plain = v5.decode(b.coverage_message(1, BOT, None))
+    assert "abilities" not in plain and len(plain["areas"]) == runs and not plain["zones_cut"]
+
+
+def _dish(monkeypatch, there: bool, on: bool = True):
+    from pathlib import Path
+
+    from meshcore_weather.config import settings
+    from meshcore_weather.radar import service
+    root = Path(__file__).parent / "fixtures" / "radar" if there else None
+    monkeypatch.setattr(service, "_shared", service.RadarService(root))
+    monkeypatch.setattr(settings, "radar_fine", on)
+
+
+@pytest.mark.parametrize("dish, on, said", [(True, True, 1), (True, False, None), (False, True, None)])
+@pytest.mark.asyncio
+async def test_the_fine_tile_is_announced_with_a_dish_and_the_switch_on(monkeypatch, dish, on, said):
+    from meshcore_weather.schedule import executor as ex
+    from meshcore_weather.schedule.models import BroadcastJob
+    _dish(monkeypatch, dish, on)
+    r, sent = _responder()
+    monkeypatch.setattr(r.scheduler, "_coverage", _wx_aus())
+    await r.handle_request(">cov", "a")
+    job = BroadcastJob(id="coverage", name="c", product="coverage", location_type="coverage", interval_minutes=180)
+    (scheduled,) = ex.PRODUCT_BUILDERS["coverage"](job, r.scheduler.context())
+    for msg in (sent[0], scheduled):
+        assert v5.decode(msg).get("abilities") == said
+        assert len(msg) == (39 if said is None else 40)
+
+
+def test_the_fine_tile_is_on_unless_it_is_switched_off(monkeypatch):
+    from meshcore_weather.config import Settings
+    assert Settings.model_fields["radar_fine"].default is True
+    monkeypatch.setenv("MCW_RADAR_FINE", "false")
+    assert Settings().radar_fine is False
+
+
 # -- Nothing to state --------------------------------------------------------
 
 

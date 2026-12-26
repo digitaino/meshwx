@@ -16,7 +16,7 @@ from statistics import median_low
 
 import numpy as np
 
-from meshcore_weather.protocol.v5 import MAX_RADAR_ZOOM, MAX_SEND, RADAR_GRID
+from meshcore_weather.protocol.v5 import MAX_RADAR_ZOOM, MAX_SEND, MIN_RADAR_ZOOM, RADAR_FINE_ZOOM, RADAR_GRID
 from meshcore_weather.radar.picture import BANNER_PX, LEGEND_PX, RadarPicture
 
 HERE = Path(__file__).resolve().parent
@@ -24,6 +24,13 @@ HERE = Path(__file__).resolve().parent
 #: A product may serve a tile it covers at least this much of; less than that
 #: and the honest answer is "no picture".
 MIN_COVERAGE = 0.25
+#: The least pixels to a degree of longitude a picture needs for a 1 degree
+#: tile, whose cells are 1/32 degree: about one pixel to a cell.
+FINE_MIN_PX_PER_DEGREE = 30.0
+#: How many cells deep hidden ground is filled from its neighbours.  A cell of
+#: a 1 degree tile is half as wide as one at zoom 0, so it takes twice as many
+#: to reach across the same road or label.
+FILL_ROUNDS, FINE_FILL_ROUNDS = 4, 8
 
 _COMPASS8 = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 
@@ -33,9 +40,9 @@ def _merc(lat: float) -> float:
 
 
 def tile_span(zoom: int) -> int:
-    if not (0 <= zoom <= MAX_RADAR_ZOOM):
-        raise ValueError(f"zoom must be 0..{MAX_RADAR_ZOOM}, got {zoom}")
-    return 2 << zoom
+    if not (MIN_RADAR_ZOOM <= zoom <= MAX_RADAR_ZOOM):
+        raise ValueError(f"zoom must be {MIN_RADAR_ZOOM}..{MAX_RADAR_ZOOM}, got {zoom}")
+    return 1 << (zoom + 1)
 
 
 @dataclass(frozen=True)
@@ -64,7 +71,7 @@ class Frame:
         top, bottom = BANNER_PX, self.height - LEGEND_PX
         return top + (_merc(self.north) - _merc(lat)) / (_merc(self.north) - _merc(self.south)) * (bottom - top)
 
-    def coverage(self, south: int, west: int, span: int) -> float:
+    def coverage(self, south: float, west: float, span: int) -> float:
         """The fraction of a tile, by degrees, that lies inside this picture."""
         w = max(0.0, min(self.east, west + span) - max(self.west, west))
         h = max(0.0, min(self.north, south + span) - max(self.south, south))
@@ -83,15 +90,18 @@ def load_frames(path: "Path | None" = None) -> "list[Frame]":
     ]
 
 
-def candidates(frames: "list[Frame]", south: int, west: int, zoom: int) -> "list[Frame]":
+def candidates(frames: "list[Frame]", south: float, west: float, zoom: int) -> "list[Frame]":
     """The products that could serve a tile, best first.
 
     A picture that holds the whole tile beats one that holds part of it; among
     those, the finer picture wins, which is what puts a regional mosaic ahead
-    of the national one.
+    of the national one.  A 1 degree tile is cut only from a picture that is
+    fine enough for its cells and holds all of it.
     """
     span = tile_span(zoom)
     scored = [(f.coverage(south, west, span), f) for f in frames if f.calibrated]
+    if zoom == RADAR_FINE_ZOOM:
+        scored = [(c, f) for c, f in scored if c >= 0.999 and f.px_per_degree >= FINE_MIN_PX_PER_DEGREE]
     scored = [(c, f) for c, f in scored if c >= MIN_COVERAGE]
     scored.sort(key=lambda cf: (-(cf[0] >= 0.999), -round(cf[0], 2) if cf[0] < 0.999 else 0, -cf[1].px_per_degree))
     return [f for _, f in scored]
@@ -99,8 +109,8 @@ def candidates(frames: "list[Frame]", south: int, west: int, zoom: int) -> "list
 
 @dataclass
 class RadarTile:
-    south: int
-    west: int
+    south: float
+    west: float
     zoom: int
     rows: "list[list[int]]"                       # 32 x 32, north row first
     bounds: "tuple[int, int, int, int] | None"    # row0, row1, col0, col1 when part is outside the picture
@@ -120,7 +130,7 @@ def strongest(seen) -> int:
     return 0
 
 
-def cut_tile(picture: RadarPicture, frame: Frame, south: int, west: int, zoom: int,
+def cut_tile(picture: RadarPicture, frame: Frame, south: float, west: float, zoom: int,
              rule=strongest) -> "RadarTile | None":
     """The tile's grid from one picture, or None when none of it is inside.
 
@@ -161,7 +171,7 @@ def cut_tile(picture: RadarPicture, frame: Frame, south: int, west: int, zoom: i
             pixels[r, c] = np.bincount(seen, minlength=4)
 
     # Cells that were all furniture take the middle of their neighbours.
-    for _ in range(4):
+    for _ in range(FINE_FILL_ROUNDS if zoom == RADAR_FINE_ZOOM else FILL_ROUNDS):
         holes = [(r, c) for r in range(row0, row1 + 1) for c in range(col0, col1 + 1) if grid[r][c] is None]
         if not holes:
             break

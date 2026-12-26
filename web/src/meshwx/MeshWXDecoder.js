@@ -21,7 +21,8 @@ import { MeshWXTables } from './MeshWXTables.js';
  * repeat itself on request.
  *
  * `kind` is `'truncated'` (with `what`, `need`, `have`), `'badUTF8'`, `'packedTextTruncated'`,
- * `'polygonTooShort'`, `'radarTreeTruncated'` or `'radarBoundsOutsideGrid'`.
+ * `'polygonTooShort'`, `'radarTreeTruncated'`, `'radarBoundsOutsideGrid'` or
+ * `'radarFineOffMap'`.
  */
 export class MeshWXDecodeError extends Error {
   constructor(kind, details = {}) {
@@ -37,6 +38,8 @@ export class MeshWXDecodeError extends Error {
     } else if (kind === 'radarBoundsOutsideGrid') {
       message = `radar bounds ${details.row0},${details.row1},${details.col0},${details.col1}`
         + ` are not inside a ${details.size} x ${details.size} grid`;
+    } else if (kind === 'radarFineOffMap') {
+      message = `a 1 degree radar tile at ${details.south},${details.west} leaves the map`;
     } else {
       message = 'text is not valid UTF-8';
     }
@@ -90,6 +93,11 @@ export class MeshWXDecodeError extends Error {
    */
   static radarBoundsOutsideGrid({ row0, row1, col0, col1, size }) {
     return new MeshWXDecodeError('radarBoundsOutsideGrid', { row0, row1, col0, col1, size });
+  }
+
+  /** A Radar fine tile whose edges put part of its one degree off the map (spec §13). */
+  static radarFineOffMap({ south, west }) {
+    return new MeshWXDecodeError('radarFineOffMap', { south, west });
   }
 }
 
@@ -524,6 +532,14 @@ function decodeNotAvailable(bytes, header) {
 
 // MARK: - Coverage (type 8, spec §10)
 
+/**
+ * `{ abilities }` when the packet holds a byte at `offset`, the end of the last run, and no key
+ * at all when it ends there: the bot announces nothing. Bytes after it are ignored.
+ */
+function abilities(bytes, offset) {
+  return bytes.length > offset ? { abilities: bytes[offset] } : {};
+}
+
 function decodeCoverage(bytes, header) {
   need(bytes, MeshWXWire.coverageFixedSize, 'coverage');
   const officeCount = bytes[13];
@@ -531,7 +547,7 @@ function decodeCoverage(bytes, header) {
   need(bytes, officesEnd, 'coverage offices');
   // The runs are a Warning's area list byte for byte (spec §3), count byte included — except
   // that a coverage message may legitimately carry none, which `decodeAreas` already allows.
-  const { runs } = decodeAreas(bytes, officesEnd);
+  const { runs, offset } = decodeAreas(bytes, officesEnd);
   return {
     ...header,
     lat: i24(bytes, 4) / 10000,
@@ -542,6 +558,7 @@ function decodeCoverage(bytes, header) {
     areas: runs,
     zones_cut: (header.flags & MeshWXWire.flagCoverageZonesCut) !== 0,
     offices_cut: (header.flags & MeshWXWire.flagCoverageOfficesCut) !== 0,
+    ...abilities(bytes, offset),
   };
 }
 
@@ -701,10 +718,47 @@ function decodeRadarCells(bytes, offset, size) {
  */
 function decodeRadar(bytes, header) {
   need(bytes, MeshWXWire.radarFixedSize + 1, 'radar');
+  const shape = bytes[11];
+  return radarBody(bytes, header, {
+    south: i8(bytes[8]),
+    west: i16(bytes, 9),
+    zoom: shape & MeshWXWire.radarZoomMask,
+    product: shape >> MeshWXWire.radarProductShift,
+  });
+}
+
+/**
+ * A tile of 1 degree (type 14, spec §13): the body of a Radar tile, on edges that can be half
+ * degrees.
+ *
+ * `shape` bit 7 is a form of the cells this client does not know. Such a packet is a message of
+ * an unknown type and not an undecodable one, so its number still counts. The bit is looked at
+ * before anything else in the body.
+ */
+function decodeRadarFine(bytes, header) {
+  need(bytes, MeshWXWire.radarFixedSize, 'radar_fine');
+  const shape = bytes[11];
+  if ((shape & MeshWXWire.radarFineReservedBit) !== 0) return { ...header, name: 'unknown' };
+  need(bytes, MeshWXWire.radarFixedSize + 1, 'radar_fine');
+  // The half is always added, in the west too: 97.5 W is -98 and a half.
+  const south = i8(bytes[8]) + (shape & MeshWXWire.radarFineHalfSouth ? 0.5 : 0);
+  const west = i16(bytes, 9) + (shape & MeshWXWire.radarFineHalfWest ? 0.5 : 0);
+  if (south < -90 || south > 89 || west < -180 || west > 179) {
+    throw MeshWXDecodeError.radarFineOffMap({ south, west });
+  }
+  return radarBody(bytes, header, {
+    south,
+    west,
+    zoom: MeshWXWire.radarFineZoom,
+    product: (shape >> MeshWXWire.radarProductShift) & MeshWXWire.radarFineProductMask,
+  });
+}
+
+/** What follows the fixed fields in both radar types: the optional bounds and the cells. */
+function radarBody(bytes, header, { south, west, zoom, product }) {
   const isCoarse = (header.flags & MeshWXWire.radarCoarseBit) !== 0;
   const isPartial = (header.flags & MeshWXWire.radarPartialBit) !== 0;
   const size = isCoarse ? MeshWXWire.radarCoarseGrid : MeshWXWire.radarGrid;
-  const shape = bytes[11];
 
   let offset = MeshWXWire.radarFixedSize;
   let bounds = null;
@@ -721,10 +775,10 @@ function decodeRadar(bytes, header) {
     ...header,
     // The time printed on the radar picture: not when the bot received it, not when it sent it.
     taken_min: u32(bytes, 4),
-    south: i8(bytes[8]),
-    west: i16(bytes, 9),
-    zoom: shape & MeshWXWire.radarZoomMask,
-    product: shape >> MeshWXWire.radarProductShift,
+    south,
+    west,
+    zoom,
+    product,
     coarse: isCoarse,
     partial: isPartial,
     bounds,
@@ -747,6 +801,7 @@ const DECODERS = {
   [MeshWXMessageType.areaSweep]: decodeAreaSweep,
   [MeshWXMessageType.radar]: decodeRadar,
   [MeshWXMessageType.packedText]: decodePackedText,
+  [MeshWXMessageType.radarFine]: decodeRadarFine,
 };
 
 /**

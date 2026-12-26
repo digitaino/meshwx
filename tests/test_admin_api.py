@@ -501,6 +501,32 @@ def test_the_radar_row_shows_the_tiles_inside_their_window(client, monkeypatch):
     assert "no dish directory" in row["detail"]
 
 
+def test_the_radar_row_counts_a_tile_on_half_degrees(client, monkeypatch):
+    """The window of a 1 degree tile has a half degree in its key, beside the
+    whole degrees of the others."""
+    import time
+    from functools import partial
+    from pathlib import Path
+
+    from meshcore_weather.protocol.broadcaster import AppResponder
+    from meshcore_weather.radar import service as radar_service
+
+    c, bot = client
+    monkeypatch.setattr(radar_service, "_shared",
+                        radar_service.RadarService(Path(__file__).parent / "fixtures" / "radar"))
+    now = time.time()
+    held = SimpleNamespace(_sent=[], _last_by_sender={}, _last_radar={
+        (32.5, -97.5, -1, 29832458): now, (32, -98, 0, 29832458): now, (30.0, -98.0, -1, 29832458): now - 400})
+    held.radar_cooldowns = partial(AppResponder.radar_cooldowns, held)
+    held.clear_radar_cooldowns = partial(AppResponder.clear_radar_cooldowns, held)
+    bot._broadcaster = held
+    assert [(t["south"], t["west"], t["zoom"]) for t in held.radar_cooldowns()] == [(32, -98, 0), (32.5, -97.5, -1)]
+    row = {r["id"]: r for r in c.get("/api/limits").json()["rows"]}["radar"]
+    assert row["used"] == 2 and "2 tiles inside the window" in row["detail"]
+    assert c.post("/api/limits/reset", json={"id": "radar"}).status_code == 200
+    assert not held._last_radar
+
+
 def test_the_sweep_row_counts_the_states_inside_their_own_window(client):
     """Since revision 10 the sweep cooldown is per state, so the national
     figure is only half of what is holding a request back."""

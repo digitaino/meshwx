@@ -71,5 +71,12 @@
  "weather.areaMap.pickerSelected": "已选 %lld 个",
  "weather.requests.allTitle": "全部请求",
  "weather.radar.empty": "暂无雷达图。",
- "weather.radar.ask": "向 %@ 请求雷达图"
+ "weather.radar.ask": "向 %@ 请求雷达图",
+ "weather.radar.moved": "此后降水已经移动。",
+ "weather.radar.width": "范围",
+ "weather.radar.notAsked": "尚未请求。",
+ "weather.radar.partial": "该区域的一部分在雷达图之外。",
+ "weather.radar.coarse": "画面内容较多，已按一半的精细度发送，以便装入一个数据包。",
+ "weather.radar.loop.askWeb": "请求最近一小时",
+ "weather.radar.loop.footnote": "本设备已有的图不会重新发送。"
 }

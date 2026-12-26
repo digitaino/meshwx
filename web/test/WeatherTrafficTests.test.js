@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { MeshWXEncoder, MeshWXTables, MeshWXWire, bytesToHex } from '../src/meshwx/index.js'
+import { MeshWXEncoder, MeshWXTables, MeshWXWire, bytesToHex, hexToBytes } from '../src/meshwx/index.js'
 import { nodeBundleLoader } from '../src/meshwx/nodeLoader.js'
 import { t } from '../src/l10n.js'
 import { WeatherCopy, WeatherReferenceNames } from '../src/app/index.js'
@@ -21,6 +21,7 @@ import {
   WeatherTrafficLog
 } from '../src/weather/index.js'
 import { WeatherNames, WeatherTrafficSummary } from '../src/screen/index.js'
+import { vector } from './helpers/meshwx-vectors.js'
 import * as F from './helpers/weather-fixtures.js'
 
 const tables = await MeshWXTables.load(nodeBundleLoader())
@@ -229,6 +230,15 @@ describe('WeatherTrafficSummary', () => {
       summary(radar({ takenMinutes: 29_832_458 - 45 })),
       { title: 'Radar picture', detail: 'Local · 64 cells with precipitation' },
     )
+  })
+
+  /** No word on screen names the width of a tile of 1 degree, so its row has the cells alone. */
+  it('a radar tile of 1 degree is a radar picture without a width', () => {
+    const row = (name) => summary(hexToBytes(vector(name).hex))
+    assert.deepStrictEqual(
+      row('radar_fine_tile'), { title: 'Radar picture', detail: '439 cells with precipitation' },
+    )
+    assert.deepStrictEqual(row('radar_fine_dry'), { title: 'Radar picture', detail: null })
   })
 
   /**

@@ -216,6 +216,8 @@ export const MeshWXWire = Object.freeze({
   flagCoverageZonesCut: 0x1,
   /** Bit 1: the office list was cut. */
   flagCoverageOfficesCut: 0x2,
+  /** The `abilities` byte after the last run, bit 0: the bot answers `>radar … z-1`. */
+  coverageAbilityRadarFine: 0x01,
 
   // MARK: Text flags nibble (spec §8)
 
@@ -352,6 +354,24 @@ export const MeshWXWire = Object.freeze({
   /** How far up the `shape` byte the product index sits. */
   radarProductShift: 2,
 
+  // MARK: Radar fine (spec §13)
+  //
+  // The body of a Radar packet for a tile of 1 degree on half degrees. A bot sends it only in
+  // answer to `>radar … z-1`, which this client never asks: it decodes the packet and keeps
+  // nothing of it.
+
+  /** What a decoded type 14 has as its `zoom`. */
+  radarFineZoom: -1,
+  /** `shape` byte, bit 0: add half a degree to `south`. */
+  radarFineHalfSouth: 0x01,
+  /** `shape` byte, bit 1: add half a degree to `west`. */
+  radarFineHalfWest: 0x02,
+  /** `product`, five bits, once `radarProductShift` has moved it down. */
+  radarFineProductMask: 0x1f,
+  /** `shape` byte, bit 7: a form this client does not know, read as an unknown type. */
+  radarFineReservedBit: 0x80,
+  maxRadarFineProduct: 31,
+
   // MARK: Radar loops (spec revision 13, §13.5)
   //
   // The last hour of a tile, as ordinary Radar packets: nothing new on the wire but one word in
@@ -371,7 +391,7 @@ export const MeshWXWire = Object.freeze({
  * The structured message types (spec §2.2, high nibble of the type byte), as
  * `caseName → raw number`.
  *
- * Types 12, 14 and 15 are free for third-party experiments, so this is deliberately not
+ * Types 12 and 15 are free for third-party experiments, so this is deliberately not
  * exhaustive over the nibble: a decoded header keeps the byte and receivers ignore what
  * they do not know.
  */
@@ -406,6 +426,8 @@ export const MeshWXMessageType = Object.freeze({
    * answer to a Request that says it reads them.
    */
   packedText: 13,
+  /** Spec §13: a radar tile of 1 degree on half degrees. Decoded, and neither kept nor drawn. */
+  radarFine: 14,
 });
 
 /**
@@ -425,6 +447,7 @@ export const MeshWXTypeNames = Object.freeze({
   10: 'area_sweep',
   11: 'radar',
   13: 'packed_text',
+  14: 'radar_fine',
 });
 
 /**

@@ -71,6 +71,13 @@ describe('MeshWX vectors', () => {
     ]) {
       assert.ok(vectors.some((v) => v.name === name), name);
     }
+    // The tile of 1 degree, the Coverage that announces it and the two ways of asking for it.
+    for (const name of [
+      'radar_fine_tile', 'radar_fine_austin', 'radar_fine_coarse_partial', 'radar_fine_dry',
+      'radar_fine_range', 'coverage_wx_aus_abilities', 'request_radar_fine', 'request_radar_fine_loop',
+    ]) {
+      assert.ok(vectors.some((v) => v.name === name), name);
+    }
     for (const name of ['radar_detail_tile', 'radar_detail_coarse_partial', 'request_radar_detail']) {
       assert.ok(!vectors.some((v) => v.name === name), `${name} was removed with the detail level`);
     }
@@ -132,6 +139,17 @@ describe('MeshWX vectors', () => {
     assert.ok(MeshWXCoverage.covers(statement, { ugc: 'TXZ225', states }));
     assert.ok(!MeshWXCoverage.covers(statement, { ugc: 'TXZ198', states }), 'between two runs');
     assert.ok(!MeshWXCoverage.covers(statement, { ugc: 'TXZ226', states }), 'one past the last run');
+  });
+
+  /** The same statement with one byte after its last run. */
+  test('theAbilitiesVectorIsTheCoverageWithOneByteAppended', () => {
+    const plain = hexToBytes(vector('coverage_wx_aus').hex);
+    const announced = hexToBytes(vector('coverage_wx_aus_abilities').hex);
+    assert.equal(announced.length, 40);
+    assert.deepStrictEqual(announced.subarray(4, plain.length), plain.subarray(4));
+    assert.equal(announced[39], MeshWXWire.coverageAbilityRadarFine);
+    assert.ok(!('abilities' in decode(plain)));
+    assert.deepStrictEqual(decode(announced), { ...decode(plain), abilities: 1 });
   });
 
   /**

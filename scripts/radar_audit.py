@@ -70,7 +70,7 @@ ROOT = Path(os.environ.get("RADAR_AUDIT_ROOT", REPO.parent / "radar-audit"))
 PI_EMWIN = "goes-images/emwin"
 PI_AUDIT = "meshcore-weather/data/radar_audit.jsonl"
 JOURNAL_RE = re.compile(
-    r"^(\S+) .*Radar tile (-?\d+),(-?\d+) z(\d) from (RAD\w+) taken (\d\d):(\d\d)Z: (\d+) wet cells, (\d+) B( \(coarse\))?")
+    r"^(\S+) .*Radar tile (-?\d+(?:\.5)?),(-?\d+(?:\.5)?) z(-?\d) from (RAD\w+) taken (\d\d):(\d\d)Z: (\d+) wet cells, (\d+) B( \(coarse\))?")
 COLOURS = [(245, 245, 245), (90, 190, 110), (245, 200, 40), (225, 40, 40)]
 UNKNOWN = (190, 190, 200)
 
@@ -86,6 +86,11 @@ def ssh(command: str, binary: bool = False, timeout: int = 180):
     if out.returncode not in (0, 1):
         raise SystemExit(f"ssh {HOST}: {out.stderr.decode(errors='replace')[:300]}")
     return out.stdout if binary else out.stdout.decode(errors="replace")
+
+
+def edge(text: str) -> "int | float":
+    """A tile's edge as the bot logs it: whole degrees, or a half of a 1 degree tile."""
+    return float(text) if "." in text else int(text)
 
 
 def load_jsonl(path: Path) -> "list[dict]":
@@ -123,7 +128,7 @@ def collect(root: Path, hours: int, spread: int = 4) -> dict:
         if taken > when + timedelta(minutes=5):
             taken -= timedelta(days=1)
         rec = {
-            "ts": int(when.timestamp()), "south": int(m.group(2)), "west": int(m.group(3)),
+            "ts": int(when.timestamp()), "south": edge(m.group(2)), "west": edge(m.group(3)),
             "zoom": int(m.group(4)), "product": m.group(5), "taken_min": int(taken.timestamp() // 60),
             "wet": int(m.group(8)), "bytes": int(m.group(9)), "coarse": bool(m.group(10)),
             "source": "journal",
@@ -191,7 +196,7 @@ def collect(root: Path, hours: int, spread: int = 4) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def cell_boxes(frame, south: int, west: int, zoom: int, n: int = v5.RADAR_GRID):
+def cell_boxes(frame, south: float, west: float, zoom: int, n: int = v5.RADAR_GRID):
     """Pixel box of every cell, exactly as `cut_tile` takes it."""
     span = tile_span(zoom)
     cell = span / n
@@ -516,6 +521,13 @@ def mean_of(entries, key, t=None):
     return round(statistics.mean(values), 3) if values else None
 
 
+def fidelity(entries: "list[dict]") -> "list[str]":
+    lines = ["| Level | precision | recall | IoU |", "|---|---|---|---|"]
+    for t, name in ((1, "light and up"), (2, "moderate and up"), (3, "heavy")):
+        lines.append(f"| {name} | {mean_of(entries, 'precision', t)} | {mean_of(entries, 'recall', t)} | {mean_of(entries, 'iou', t)} |")
+    return lines
+
+
 def render(report: dict) -> str:
     res = report["results"]
     pulls = [e for e in res if e["kind"] == "pull"]
@@ -524,11 +536,13 @@ def render(report: dict) -> str:
     lines = [f"# Radar audit {report['stamp']}", "",
              f"Window: the last {report['hours']} hours. {len(pulls)} tiles pulled by clients, "
              f"{len(samples)} sampled from the newest picture of each product.", ""]
+    # The 1 degree tiles are apart, so the first table compares with other days'.
     lines += ["## Fidelity (tile against the source pixels)", "",
-              "| Level | precision | recall | IoU |", "|---|---|---|---|"]
-    for t, name in ((1, "light and up"), (2, "moderate and up"), (3, "heavy")):
-        lines.append(f"| {name} | {mean_of(scored, 'precision', t)} | {mean_of(scored, 'recall', t)} | {mean_of(scored, 'iou', t)} |")
+              *fidelity([e for e in scored if e["tile"][2] >= 0])]
     lines += ["", "Recall near 1 is by design (a cell is its strongest echo); precision is what that costs.", ""]
+    fine = [e for e in scored if e["tile"][2] < 0]
+    if fine:
+        lines += ["## 1 degree tiles", "", *fidelity(fine), ""]
     flags = [e for e in scored if e["lonely_heavy"] or e["line_cells"] or e["missed_strong_px"] or e.get("reproduced") is False]
     lines += ["## Flags", ""]
     if not flags:

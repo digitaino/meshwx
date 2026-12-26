@@ -20,7 +20,7 @@ import {
   WeatherRadarRefusal,
   WeatherRadarSummary,
 } from '../src/screen/index.js'
-import { WeatherRequest } from '../src/weather/index.js'
+import { WeatherBotState, WeatherRequest, WeatherStateReducer } from '../src/weather/index.js'
 import { vector } from './helpers/meshwx-vectors.js'
 import { botState, storedRadarTile, WeatherPhoneFixture as P } from './helpers/screen-fixture.js'
 
@@ -241,6 +241,31 @@ test('a picture too old to draw leaves the card asking for one', () => {
   const card = WeatherRadarCard.make({ place: P.place(P.austin), tiles: [stale], now: P.now })
   assert.equal(card.kind, 'missing')
   assert.deepStrictEqual(card.tile, { south: 29, west: -99, zoom: 0 })
+})
+
+/** The place lies on both tiles, and the smaller one is the newer picture. */
+test('a tile of 1 degree changes nothing on the card', () => {
+  const card = (state) => WeatherRadarCard.make({
+    place: P.place(P.austin),
+    tiles: WeatherRadarPick.tiles({ states: { [P.botID]: state } }),
+    now: P.now,
+  })
+  const apply = (message, to) => WeatherStateReducer.apply(message, { to, receivedAt: P.now }).state
+  const fine = decode(hexToBytes(vector('radar_fine_austin').hex))
+
+  const empty = WeatherBotState.make({ botID: P.botID })
+  assert.deepStrictEqual(
+    card(apply({ ...fine, bot: P.botID, seq: 1, taken_min: P.nowMinutes }, empty)), card(empty),
+  )
+
+  const local = storedRadarTile({
+    south: 29, west: -99, cells: [[4, 4, 2]], takenMinutes: P.nowMinutes - 12,
+  })
+  const held = apply({ ...local.radar, bot: P.botID, seq: 1 }, empty)
+  const before = card(held)
+  assert.equal(before.kind, 'held')
+  const after = card(apply({ ...fine, bot: P.botID, seq: 2, taken_min: P.nowMinutes }, held))
+  assert.deepStrictEqual(after, before)
 })
 
 // MARK: - Drawing the cells

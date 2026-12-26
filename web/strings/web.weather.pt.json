@@ -71,5 +71,12 @@
  "weather.areaMap.pickerSelected": "%lld selecionados",
  "weather.requests.allTitle": "Todos os pedidos",
  "weather.radar.empty": "Ainda sem imagem de radar.",
- "weather.radar.ask": "Pedir a imagem de radar a %@"
+ "weather.radar.ask": "Pedir a imagem de radar a %@",
+ "weather.radar.moved": "A precipitação deslocou-se desde então.",
+ "weather.radar.width": "Largura",
+ "weather.radar.notAsked": "Ainda não foi pedido.",
+ "weather.radar.partial": "Parte desta área fica fora da imagem de radar.",
+ "weather.radar.coarse": "Uma imagem carregada, enviada com metade do detalhe para caber num pacote.",
+ "weather.radar.loop.askWeb": "Pedir a última hora",
+ "weather.radar.loop.footnote": "As imagens que este dispositivo já tem não são enviadas de novo."
 }

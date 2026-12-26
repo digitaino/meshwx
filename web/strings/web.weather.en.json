@@ -71,5 +71,12 @@
  "weather.areaMap.pickerSelected": "%lld selected",
  "weather.requests.allTitle": "All requests",
  "weather.radar.empty": "No radar picture yet.",
- "weather.radar.ask": "Ask %@ for the radar picture"
+ "weather.radar.ask": "Ask %@ for the radar picture",
+ "weather.radar.moved": "Precipitation has moved since.",
+ "weather.radar.width": "Width",
+ "weather.radar.notAsked": "Not asked for yet.",
+ "weather.radar.partial": "Part of this area is outside the radar picture.",
+ "weather.radar.coarse": "A busy picture, sent at half detail to fit one packet.",
+ "weather.radar.loop.askWeb": "Ask for the last hour",
+ "weather.radar.loop.footnote": "Pictures this device already has are not sent again."
 }

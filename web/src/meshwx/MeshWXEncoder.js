@@ -582,6 +582,8 @@ export function forecast({ seq, bot, pointIndex, issuedMinutes, firstPeriod, per
  *
  * The offices go out in the order given: the bot sends them ascending, and sorting them here
  * would hide a caller that did not rather than reproduce what arrived.
+ *
+ * `abilities` is the byte after the last run, left out when null.
  */
 export function coverage({
   seq,
@@ -594,6 +596,7 @@ export function coverage({
   areas,
   areasCut = false,
   officesCut = false,
+  abilities = null,
 }) {
   if (officeIndices.length > MeshWXWire.maxCoverageOffices) {
     throw MeshWXEncodeError.badCount({
@@ -615,6 +618,7 @@ export function coverage({
   writer.u8(officeIndices.length);
   for (const office of officeIndices) writer.u8(requireRange(office, 0, 255, 'office'));
   writer.push(encodeAreas(areas, { what: 'coverage runs', allowingEmpty: true }));
+  if (abilities != null) writer.u8(requireRange(abilities, 0, 255, 'abilities'));
   return writer.done('coverage');
 }
 
@@ -948,6 +952,62 @@ export function radar({
   bounds = null,
   source = 0,
 }) {
+  const cells = radarGridOf({ rows, bounds });
+  requireRange(zoom, 0, MeshWXWire.maxRadarZoom, 'zoom');
+  requireRange(product, 0, MeshWXWire.maxRadarProduct, 'product');
+  requireRange(south, -90, 90, 'south');
+  requireRange(west, -180, 179, 'west');
+  return radarPacket({
+    seq,
+    bot,
+    rawType: MeshWXMessageType.radar,
+    takenMinutes,
+    south,
+    west,
+    shape: (product << MeshWXWire.radarProductShift) | zoom,
+    cells,
+    source,
+    what: 'radar',
+  });
+}
+
+/**
+ * One tile of 1 degree (type 14, spec §13): `radar` without a zoom, on edges that are multiples
+ * of half a degree. The client never sends one; the vectors and the tests need the bytes.
+ */
+export function radarFine({
+  seq,
+  bot,
+  takenMinutes,
+  south,
+  west,
+  product,
+  rows,
+  bounds = null,
+  source = 0,
+}) {
+  const cells = radarGridOf({ rows, bounds });
+  requireRange(product, 0, MeshWXWire.maxRadarFineProduct, 'product');
+  requireRange(south * 2, -180, 178, 'south in half degrees');
+  requireRange(west * 2, -360, 358, 'west in half degrees');
+  return radarPacket({
+    seq,
+    bot,
+    rawType: MeshWXMessageType.radarFine,
+    takenMinutes,
+    south: Math.floor(south),
+    west: Math.floor(west),
+    shape: (product << MeshWXWire.radarProductShift)
+      | (Number.isInteger(south) ? 0 : MeshWXWire.radarFineHalfSouth)
+      | (Number.isInteger(west) ? 0 : MeshWXWire.radarFineHalfWest),
+    cells,
+    source,
+    what: 'radar fine',
+  });
+}
+
+/** The grid as numbers and the bounds as a box, checked, with the two flags they set. */
+function radarGridOf({ rows, bounds }) {
   const grid = rows.map((row) => (typeof row === 'string'
     ? [...row].map((digit) => digit.charCodeAt(0) - 48)
     : [...row]));
@@ -967,10 +1027,6 @@ export function radar({
       }
     }
   }
-  requireRange(zoom, 0, MeshWXWire.maxRadarZoom, 'zoom');
-  requireRange(product, 0, MeshWXWire.maxRadarProduct, 'product');
-  requireRange(south, -90, 90, 'south');
-  requireRange(west, -180, 179, 'west');
 
   let flags = size === MeshWXWire.radarCoarseGrid ? MeshWXWire.radarCoarseBit : 0;
   let box = null;
@@ -990,17 +1046,20 @@ export function radar({
     }
     flags |= MeshWXWire.radarPartialBit;
   }
-  flags |= sourceBits(source);
+  return { grid, box, flags };
+}
 
+function radarPacket({ seq, bot, rawType, takenMinutes, south, west, shape, cells, source, what }) {
+  const { grid, box, flags } = cells;
   const writer = new Writer();
-  writeHeader(writer, { seq, bot, rawType: MeshWXMessageType.radar, flags });
+  writeHeader(writer, { seq, bot, rawType, flags: flags | sourceBits(source) });
   writer.u32(requireRange(takenMinutes, 0, 0xffff_ffff, 'taken_min'));
   writer.i8(south);
   writer.i16(west);
-  writer.u8((product << MeshWXWire.radarProductShift) | zoom);
+  writer.u8(shape);
   if (box != null) for (const value of MeshWXRadarBounds.array(box)) writer.u8(value);
   writer.push(packRadarCells(grid));
-  return writer.done('radar');
+  return writer.done(what);
 }
 
 // MARK: - Round trip
@@ -1102,6 +1161,7 @@ export function encode(message) {
         areas: message.areas,
         areasCut: message.zones_cut,
         officesCut: message.offices_cut,
+        abilities: message.abilities ?? null,
       });
     case MeshWXMessageType.request:
       return request({
@@ -1145,6 +1205,20 @@ export function encode(message) {
         bounds: message.bounds,
         source,
       });
+    case MeshWXMessageType.radarFine:
+      // A form the decoder does not know was read as its header alone.
+      if (message.rows == null) throw MeshWXEncodeError.outOfRange({ field: 'type', value: message.type });
+      return radarFine({
+        seq,
+        bot,
+        takenMinutes: message.taken_min,
+        south: message.south,
+        west: message.west,
+        product: message.product,
+        rows: message.rows,
+        bounds: message.bounds,
+        source,
+      });
     default:
       throw MeshWXEncodeError.outOfRange({ field: 'type', value: message.type });
   }
@@ -1164,5 +1238,6 @@ export const MeshWXEncoder = Object.freeze({
   request,
   areaSweep,
   radar,
+  radarFine,
   encode,
 });

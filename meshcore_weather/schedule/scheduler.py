@@ -166,7 +166,7 @@ class Scheduler:
         # the `>radar` answers' five minutes share it, so a tile the schedule
         # just sent is not sent again as an answer, nor the other way round.
         self._radar_state: dict = {}
-        self.radar_on_air: dict[tuple[int, int, int, int], float] = {}
+        self.radar_on_air: dict[tuple[float, float, int, int], float] = {}
         # The alert list: when the first alert packet no list has followed went
         # out (None: nothing is owed), when a list last went out for that
         # reason, and the earliest the next try may start.

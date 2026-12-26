@@ -794,6 +794,218 @@ def build_vectors(index: dict) -> list:
         "pictures taken at 23:53 and 23:38 UTC, which this app already holds (newest first)",
     )
 
+    # 11b. Radar fine: 1 degree tiles with their edges on half degrees.  The
+    #      first two are cut from the picture of 10, one with both halves and
+    #      one with none; the last three hold the forms and edges a decoder has
+    #      to read and a bot never or seldom sends.
+    fine_dallas_rows = [
+        "00000000000000000000222002222222",
+        "00000000000000000002222000222222",
+        "00000000000000000022220000022222",
+        "00000000000000000222200000000000",
+        "00000000000000011332200000000000",
+        "00000000000000233332200000000000",
+        "00000000000000233311100000000000",
+        "00000000000000333331100000000000",
+        "00000000000000111111100000000000",
+        "00000000000000000000000000000000",
+        "00000000000000000000000000000000",
+        "00000000000000000000000011110011",
+        "00000000000000000000000011111111",
+        "00000000000000000000011111111111",
+        "00000000000000000000011111111111",
+        "00000000000000000000011111111111",
+        "00000000000000000000011111111111",
+        "00000000000000000000111111111111",
+        "00000000000000001111111111111111",
+        "00000000000001111111111111111111",
+        "00000000000001111111111111111111",
+        "00000000000011111111111111111111",
+        "00000000000011111111111111111111",
+        "00000000000011111111111111111111",
+        "00000000000011111111111111111111",
+        "00000000111111111111112211111111",
+        "00000000111111111221112221111111",
+        "00000000111111111221112222111111",
+        "00000001111111111221112222111111",
+        "00000001111111111221112222111111",
+        "00000001111113312222111001111111",
+        "00000001111113331222210110111111",
+    ]
+    add(
+        "radar_fine_tile",
+        v5.encode_radar(
+            43,
+            BOT,
+            taken_min=29832458,
+            south=32.5,
+            west=-97.5,
+            zoom=-1,
+            product=1,
+            rows=[[int(ch) for ch in row] for row in fine_dallas_rows],
+            source=v5.SOURCE_GOES,
+        ),
+        "type byte 0xE4: radar fine, flags 0x4 = source 1 GOES, whole and 32 x 32. "
+        "south 32 and west -98 (0xFF9E), rounded down, and `shape` 0x07 = product 1 << 2, "
+        "+ 0.5 to west (bit 1), + 0.5 to south (bit 0): 32.5N to 33.5N, 97.5W to 96.5W",
+    )
+    fine_austin_rows = [
+        "11111111111111100000000000000000",
+        "11111111111101100000000000000000",
+        "11111111111110100000000000000000",
+        "11111111111111000000000000000000",
+        "11111111111110000000000000000000",
+        "11111111111100000000000000000000",
+        "11111111111100000000000000000000",
+        "11111111111000000000000000000000",
+        "11111111111000000000000000000000",
+        "11111111000000000000000000000000",
+        "11111111000000000000000000000000",
+        "11111111000000000000000000000000",
+        "11111100000000000000000000000000",
+        "01111000000000000000000000000000",
+        "00000000000000000000000000000000",
+        "00000000000000000000000000000000",
+        "00000000000000000000000000000000",
+        "00000000000000000000000000000000",
+        "00000000000000000000000000000000",
+        "00000000000000000000000000000000",
+        "00000000000000000000000000000000",
+        "00000000000000000000000000000000",
+        "00000000000000000000000000000000",
+        "00000000000000000000000000000000",
+        "00000000000000000000000000000000",
+        "00000000000000000000000000000000",
+        "00000000000000000000000000000000",
+        "00000000000000000000000000000000",
+        "00000000000000000000000000000000",
+        "00000000000000000000000000000000",
+        "00000000000000000001100000000000",
+        "00000000000000000011100000000000",
+    ]
+    add(
+        "radar_fine_austin",
+        v5.encode_radar(
+            44,
+            BOT,
+            taken_min=29832458,
+            south=30.0,
+            west=-98.0,
+            zoom=-1,
+            product=1,
+            rows=[[int(ch) for ch in row] for row in fine_austin_rows],
+            source=v5.SOURCE_GOES,
+        ),
+        "`shape` 0x04: product 1 and no half, so the edges are the bytes as they are: "
+        "30N to 31N, 98W to 97W, the tile for Austin",
+    )
+    fine_coarse_rows = [[0] * 16 for _ in range(16)]
+    for r, c, level in [(1, 2, 1), (1, 3, 1), (2, 2, 2), (2, 3, 3), (3, 3, 1), (6, 9, 1), (6, 10, 2)]:
+        fine_coarse_rows[r][c] = level
+    add(
+        "radar_fine_coarse_partial",
+        v5.encode_radar(
+            45,
+            BOT,
+            taken_min=29832458,
+            south=24.5,
+            west=-99.0,
+            zoom=-1,
+            product=1,
+            rows=fine_coarse_rows,
+            bounds=(0, 7, 0, 15),
+            source=v5.SOURCE_GOES,
+        ),
+        "no bot sends this: type byte 0xE7 = coarse (16 x 16) + partial + source 1. "
+        "`shape` 0x05 has the half of south only. Rows 0-7 of this grid are known, the rest is unknown",
+    )
+    add(
+        "radar_fine_dry",
+        v5.encode_radar(
+            46,
+            BOT,
+            taken_min=29832458,
+            south=21.0,
+            west=-158.5,
+            zoom=-1,
+            product=12,
+            rows=[[0] * 32 for _ in range(32)],
+            source=v5.SOURCE_GOES,
+        ),
+        "Honolulu, nothing on the picture: one byte of cells. `shape` 0x32 = product 12 "
+        "(RADALLHI) << 2 and the half of west only: -159 + 0.5 is 158.5W",
+    )
+    fine_range_rows = [[0] * 32 for _ in range(32)]
+    fine_range_rows[0][31], fine_range_rows[31][0] = 3, 1
+    add(
+        "radar_fine_range",
+        v5.encode_radar(
+            255,
+            BOT,
+            taken_min=29832458,
+            south=-0.5,
+            west=179.0,
+            zoom=-1,
+            product=31,
+            rows=fine_range_rows,
+        ),
+        "no bot sends this: south -1 + 0.5, the last west there is, the largest product and "
+        "source 0. One cell in the north-east corner and one in the south-west",
+    )
+
+    # 11c. The Coverage of 6c from a bot that can send those, and the two
+    #      requests for them.
+    add(
+        "coverage_wx_aus_abilities",
+        v5.encode_coverage(
+            27,
+            BOT,
+            lat=30.2672,
+            lon=-97.7431,
+            radius_km=120,
+            stations=13,
+            offices=[offices.index(c) for c in ("EWX", "FWD", "HGX", "SJT")],
+            areas=v5.areas_from_ugcs(
+                [
+                    f"TXZ{n:03d}"
+                    for n in (
+                        list(range(155, 161))
+                        + list(range(170, 176))
+                        + list(range(186, 198))
+                        + list(range(205, 212))
+                        + list(range(221, 226))
+                    )
+                ],
+                states,
+            ),
+            abilities=v5.COVERAGE_ABILITY_RADAR_FINE,
+        ),
+        "coverage_wx_aus with one byte after the last run: `abilities` 0x01, this bot answers "
+        "`>radar ... z-1` with Radar fine",
+    )
+    add(
+        "request_radar_fine",
+        v5.encode_request(
+            7,
+            0x041D,
+            bytes.fromhex("010203040506"),
+            1789948180,
+            ">radar 30.5,-97.5 z-1",
+        ),
+        "app -> bot: the 1 degree tile for Austin, asked for by its middle",
+    )
+    add(
+        "request_radar_fine_loop",
+        v5.encode_request(
+            8,
+            0x041D,
+            bytes.fromhex("010203040506"),
+            1789948240,
+            ">radar 30.5,-97.5 z-1 loop 2353 2338",
+        ),
+        "app -> bot: the last hour of that tile, less the two pictures this app holds",
+    )
+
     # 12. Packed text, then the alert count.
     vectors += packed_vectors()
     return vectors + count_vectors(vectors)

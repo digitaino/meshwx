@@ -284,16 +284,16 @@ def parse_latlon(arg: str) -> tuple[float, float] | None:
     return lat, lon
 
 
-_RADAR_ZOOM = re.compile(r"(?:^|\s)z([0-9])\s*$", re.IGNORECASE)
+_RADAR_ZOOM = re.compile(r"(?:^|\s)z(-1|[0-9])\s*$", re.IGNORECASE)
 _RADAR_LOOP = re.compile(r"(?:^|\s)loop((?:\s+[0-9]{4}){0,5})\s*$", re.IGNORECASE)
 
 
 def parse_radar_request(arg: str) -> "tuple[str, int, list[int] | None] | None":
     """`>radar [place] [z<n>] [loop [HHMM ...]]` -> (place, zoom, held).
 
-    None when the zoom is not 0..3.  `held` is None for a single picture and
-    otherwise the pictures the app already holds, as UTC minutes of the day
-    (spec 13.5): `loop 2338 2353` is [1418, 1433].  Read from the end: the
+    None when the zoom is past 3; `z-1` is the 1 degree tile.  `held` is None
+    for a single picture and otherwise the pictures the app already holds, as
+    UTC minutes of the day (spec 13.5): `loop 2338 2353` is [1418, 1433].  Read from the end: the
     loop, then the zoom, each its own token; anything else is part of the
     place, so `>radar zion il` and `>radar loop tx` are towns."""
     arg = (arg or "").strip()
@@ -883,16 +883,26 @@ def coverage_facts(coverage, home: tuple[float, float] | None = None, radius_km:
 
 
 def coverage_message(seq: int, bot: int, coverage, home: tuple[float, float] | None = None,
-                     radius_km: float = 0, station_cap: int = OBS_STATIONS_WITH_AGES) -> bytes | None:
+                     radius_km: float = 0, station_cap: int = OBS_STATIONS_WITH_AGES,
+                     abilities: int = 0) -> bytes | None:
     """One Coverage packet, or None when the bot knows neither a centre nor a
-    zone and so has nothing to state."""
+    zone and so has nothing to state.
+
+    `abilities` is the byte after the last run, left out when it is 0. Both
+    lists full leave no room for it: the run with the fewest zones then goes
+    and the cut is flagged."""
     f = coverage_facts(coverage, home, radius_km, station_cap)
     if f["center"] is None and not f["areas"]:
         return None
     lat, lon = f["center"] or (0.0, 0.0)
+    areas, zones_cut = f["areas"], f["zones_cut"]
+    if abilities and 15 + len(f["office_idx"]) + 4 * len(areas) + 1 > v5.MAX_SEND:
+        least = min(range(len(areas)), key=lambda i: (areas[i][3], -i))
+        areas, zones_cut = areas[:least] + areas[least + 1:], True
     return v5.encode_coverage(seq, bot, lat=lat, lon=lon, radius_km=f["radius_km"],
-                              stations=f["stations"], offices=f["office_idx"], areas=f["areas"],
-                              zones_cut=f["zones_cut"], offices_cut=f["offices_cut"])
+                              stations=f["stations"], offices=f["office_idx"], areas=areas,
+                              zones_cut=zones_cut, offices_cut=f["offices_cut"],
+                              abilities=abilities or None)
 
 
 # -- Area sweep -------------------------------------------------------------------------

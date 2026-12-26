@@ -255,6 +255,8 @@ class Settings(BaseSettings):
                                           # an app's resend passes once
     radar_window_s: int = 300             # radar: the same tile of one picture once per window; an app's
                                           # resend passes once, a loop request listing held pictures always
+    radar_fine: bool = True               # the 1 degree radar tile: answer `>radar … z-1` and say so in
+                                          # Coverage; false refuses it with reason 1, as an older bot does
     part_resend_floor_s: int = 30         # a missing packet resent at most this often, whoever asks
     text_replies_per_sender_per_hour: int = 40
     text_replies_per_hour: int = 400

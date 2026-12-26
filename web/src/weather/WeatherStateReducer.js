@@ -341,6 +341,8 @@ export const WeatherStateReducer = {
         // else's question, it is not the bot, and nothing in it is this bot's state.
         break
       default:
+        // `radar_fine` (type 14) comes here on purpose: its number counts, and nothing of it is
+        // kept, because the radar screens cannot draw a tile of 1 degree.
         changes.push(WeatherStateChange.unknownType({ rawType: message.type }))
         break
     }

@@ -271,12 +271,12 @@ describe('WeatherRequest', () => {
   const at2353 = at2338 + 15
 
   /**
-   * "No `z-1`": the detail level of revision 13's first draft was removed, and a radar ask is
-   * zoom 0 to 3 again. A zoom below 0 writes nothing after the place, which is the zoom 0 form,
+   * This client does not ask for the 1 degree tile (type 14), whose request says `z-1`: a radar
+   * ask here is zoom 0 to 3. A zoom below 0 writes nothing after the place, which is the zoom 0 form,
    * and expects the zoom 0 tile, as the lattice clamps it. The reply is the tile alone, as the
    * Swift's `.radar(tile:)` is: there is no fallback square to be settled by.
    */
-  it('there is no detail level: no z-1 on the wire, and the reply is the tile alone', () => {
+  it('the 1 degree tile is not asked for: no z-1 on the wire, and the reply is the tile alone', () => {
     const dallas = R.radar({ latitude: 32.78, longitude: -96.8, zoom: -1 })
     assert.equal(R.wireText(dallas), '>radar 32.780,-96.800')
     assert.equal(R.wireText(R.radarLoop({ latitude: 32.78, longitude: -96.8, zoom: -1 })), '>radar 32.780,-96.800 loop')

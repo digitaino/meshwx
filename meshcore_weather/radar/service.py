@@ -38,13 +38,18 @@ class RadarService:
         """Does this bot have anywhere to get radar pictures from at all?"""
         return self.source is not None and self.source.available
 
+    def abilities(self) -> int:
+        """The `abilities` byte of a Coverage (spec 10): the 1 degree tile, when
+        there are pictures to cut it from and it is not switched off."""
+        return v5.COVERAGE_ABILITY_RADAR_FINE if settings.radar_fine and self.available else 0
+
     def tile_for(self, lat: float, lon: float, zoom: int = 0, now: "datetime | None" = None
                  ) -> "tuple[RadarTile, RadarPicture, Frame] | None":
         """The tile for a coordinate, from the best picture that can give one."""
         south, west = v5.radar_tile(lat, lon, zoom)
         return self.tile_at(south, west, zoom, now)
 
-    def tile_at(self, south: int, west: int, zoom: int, now: "datetime | None" = None
+    def tile_at(self, south: float, west: float, zoom: int, now: "datetime | None" = None
                 ) -> "tuple[RadarTile, RadarPicture, Frame] | None":
         """One tile of the lattice, from the best picture that can give one."""
         if not self.available:

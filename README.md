@@ -45,7 +45,7 @@ NOAA EMWIN over the internet ───────┘    │ parse, schedule, �
 | Radio swap: node profile, adoption, health verdict | shipped |
 | Receiver status (`sat`, `>sat`), feed lag, status channel (`MCW_STATUS_CHANNEL`) | shipped |
 | Coverage statement (`cov`, `>cov`, broadcast every 3 h) | shipped |
-| Radar tiles from the dish's EMWIN radar pictures (`radar`, `>radar`), the last hour as a loop; broadcast while there is precipitation near home, if the operator adds it | shipped |
+| Radar tiles from the dish's EMWIN radar pictures (`radar`, `>radar`), the last hour as a loop, and a 1 degree tile for apps that ask for it; broadcast while there is precipitation near home, if the operator adds it | shipped |
 | Admin portal and public dashboard | shipped |
 | Accuracy audit (`scripts/audit.py`) | shipped |
 | MQTT packet publishing for CoreScope | shipped, off by default |
@@ -147,11 +147,12 @@ byte, when it hears no echo.
 | 5 | Forecast: up to 7 whole days for a PFM point | 12 B + 5 per day | every 6 h for the home point, on request |
 | 6 | Text: warning narrative, forecast discussion, space weather, storm reports, rainfall, METAR/TAF, outlook, receiver status | up to 8 chunks of 149 B of text | on request only |
 | 7 | Not available | 6 B | answer to a request the bot cannot serve |
-| 8 | Coverage: centre, radius, NWS offices and the zone runs this bot carries | 14 B + 1 per office + 4 per run | every 3 h, on request |
+| 8 | Coverage: centre, radius, NWS offices and the zone runs this bot carries, and whether it sends type 14 | 15 B + 1 per office + 4 per run + 1 | every 3 h, on request |
 | 9 | Request: an app's `>` request, the one message that travels app -> bot | 14 B + the text (a `>d` is 16 B) | sent by the app, flooded on `#meshwx` |
 | 10 | Area sweep: what is active, for the country or the states asked about, as runs of UGC numbers | up to 8 packets of 36 runs | on request only |
 | 11 | Radar: one tile of a radar picture, 32 x 32 cells in four precipitation levels | always one packet, 13 to 157 B | on request; each new picture while there is precipitation near home, if the operator adds it |
 | 13 | Packed text: the same answers as type 6, coded with a fixed table in the bundle (`text_table_1.json`) | up to 4 packets of 145 B of code | on request only, to an app whose Request datagram says it reads it (flags bit 0); every other request gets Text |
+| 14 | Radar fine: a tile of 1 degree with the cells of type 11, cut only from a regional radar picture | always one packet, 13 to 157 B | on request only (`>radar … z-1`) |
 
 Requests start with `>` and are normally flooded on `#meshwx` as a Request
 datagram, which names the bot it asks; a DM and channel text work too.
@@ -175,6 +176,7 @@ tell whether any of them was one (spec sections 5 and 17.8).
 | `>f`, `>f 102`, `>f round rock tx`, `>f 78701`, `>f 35.687,-105.938` | Forecast for the home point, a point index, a place, a ZIP or a coordinate |
 | `>afd EWX`, `>metar KAUS`, `>taf KAUS`, `>space`, `>storm TX`, `>rain TX`, `>hwo` | Text products |
 | `>radar`, `>radar 30.270,-97.740 z1`, `>radar austin tx loop` | A radar tile, wider with `z1` to `z3`, or the last hour of it as a loop |
+| `>radar 30.5,-97.5 z-1`, with `loop` too | The 1 degree tile, or the 2 degree one where no picture is fine enough. For apps: only to a bot whose Coverage says it can |
 | `>sat`, `>cov` | The bot's receiver as one line of Text; what the bot covers |
 
 Limits, by default: one request per sender every 2 s and 240 answer packets
@@ -758,6 +760,7 @@ box) and `deploy/pi.env.example` (receiver Pi) are starting points.
 | `MCW_FILL_GRACE_MIN` | `15` | The same for everything else, airport reports and forecasts included |
 | `MCW_FILL_RADAR_GRACE_MIN` | `20` | A radar region whose newest picture on the feed is older than this is taken from the web every five minutes |
 | `MCW_RADAR_DIR` | empty | Where the EMWIN radar GIFs are (`YYYY-MM-DD/*-RAD*.GIF`). Empty means `MCW_SDR_EMWIN_DIR` when the source is `sdr`, and no radar otherwise: the internet bundle carries no images. With the dish, the internet fill's pictures in `data/emwin_internet/` are read too |
+| `MCW_RADAR_FINE` | `true` | The 1 degree radar tile: the bot answers `>radar … z-1` and says so in its Coverage. `false` refuses such a request as an unknown place (reason 1), which is what a bot without the tile does |
 | `MCW_SDR_DASHBOARD_URL` | `http://127.0.0.1:8080` | The goestools dashboard the bot polls (every 10 s) and posts mode changes to: the `sat` reply, receiver log lines, the status channel, the portal's Station tab and Overview. Keep it the local address |
 | `MCW_SDR_DASHBOARD_PUBLIC_URL` | *(empty)* | The dashboard's address for people (the portal's link, the public bundle, the end of the `help` and `status` replies), e.g. its public hostname. Empty = `MCW_SDR_DASHBOARD_URL`, which never goes on the mesh |
 
